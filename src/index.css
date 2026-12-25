@@ -1,0 +1,172 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Chakra Petch", system-ui, sans-serif;
+  --font-sans: "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    font-family: var(--font-sans);
+    background-color: #03060f;
+    color: #f1f5f9;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tech {
+  font-family: var(--font-mono);
+}
+
+@keyframes pulseGlow {
+  0%, 100% {
+    box-shadow: 0 0 22px rgba(34, 211, 238, 0.42), inset 0 0 14px rgba(34, 211, 238, 0.18);
+  }
+  50% {
+    box-shadow: 0 0 40px rgba(34, 211, 238, 0.78), inset 0 0 24px rgba(34, 211, 238, 0.35);
+  }
+}
+
+@keyframes speedLineSpin {
+  0% {
+    transform: rotate(0deg) scale(1.18);
+  }
+  50% {
+    transform: rotate(180deg) scale(1.25);
+  }
+  100% {
+    transform: rotate(360deg) scale(1.18);
+  }
+}
+
+@keyframes clashBannerIn {
+  0% {
+    transform: scale(1.42) skewX(-12deg);
+    opacity: 0;
+  }
+  65% {
+    transform: scale(0.97) skewX(-10deg);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) skewX(-10deg);
+    opacity: 1;
+  }
+}
+
+@keyframes hudShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+@keyframes impactFlashFade {
+  0% {
+    opacity: 0.65;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes cutsceneBarIn {
+  0% {
+    opacity: 0;
+    transform: translateY(-50%) scaleY(0.15) skewX(-6deg);
+  }
+  20% {
+    opacity: 1;
+    transform: translateY(-50%) scaleY(1) skewX(-6deg);
+  }
+  85% {
+    opacity: 1;
+    transform: translateY(-50%) scaleY(1) skewX(-6deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-50%) scaleY(0.3) skewX(-6deg);
+  }
+}
+
+@keyframes cutsceneArtZoom {
+  0% {
+    transform: scale(1.16) translateX(-3%);
+  }
+  100% {
+    transform: scale(1.0) translateX(2%);
+  }
+}
+
+.animate-cutscene-bar {
+  animation: cutsceneBarIn 1.45s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-cutscene-art {
+  animation: cutsceneArtZoom 1.45s ease-out forwards;
+}
+
+.animate-pulse-glow {
+  animation: pulseGlow 2.2s ease-in-out infinite;
+}
+
+.animate-speed-lines {
+  animation: speedLineSpin 0.95s linear infinite;
+}
+
+.animate-clash-banner {
+  animation: clashBannerIn 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-impact-flash {
+  animation: impactFlashFade 0.42s ease-out forwards;
+}
+
+.hud-chamfer {
+  clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 14px 100%, 0 calc(100% - 14px));
+}
+
+.hud-wing-left {
+  clip-path: polygon(0 0, 100% 0, calc(100% - 16px) 100%, 0 100%);
+}
+
+.hud-wing-right {
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 16px 100%);
+}
+
+.bg-cyber-grid {
+  background-image:
+    linear-gradient(to right, rgba(56, 189, 248, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(56, 189, 248, 0.045) 1px, transparent 1px);
+  background-size: 44px 44px;
+}
+
+.spirit-shimmer {
+  background-size: 200% 100%;
+  animation: hudShimmer 1.6s linear infinite;
+}
+
+/* Custom sleek scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.6);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(56, 189, 248, 0.35);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(56, 189, 248, 0.6);
+}
