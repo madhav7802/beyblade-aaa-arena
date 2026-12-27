@@ -4,6 +4,16 @@ import { BladeCombatConfig } from "@/config/blades/types";
 export const INFERNO_DRAKE_CONFIG: BladeCombatConfig = {
   id: "inferno_drake",
   specialType: "inferno_overdrive",
+  presentation: {
+    model: "/assets/models/blade-inferno-drake.glb",
+    modelSheet: "/assets/models/ref-inferno-drake.jpg",
+    energyVfx: "twin slash arcs, red embers",
+    energyPreset: "twin_slash_embers",
+    movement: "pounce, double strike",
+    dodgeTrail: "claw-mark afterimage",
+    dodgeTrailPreset: "claw_afterimage",
+    tacticalTag: "OFFENSE",
+  },
   passive: {
     name: "Crimson Momentum",
     description: "Awakened clashes launch rivals upward with +35% Burst DMG and frictionless wall banking.",

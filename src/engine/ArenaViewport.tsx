@@ -213,6 +213,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     abilityName: string;
     abilityDesc: string;
     image: string;
+    tacticalTag: string;
     accentColor: string;
     durationMs: number;
   } | null>(null);
@@ -245,7 +246,17 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     }
     if (cutsceneTimeoutRef.current) window.clearTimeout(cutsceneTimeoutRef.current);
     cutsceneUidRef.current += 1;
-    const fallbackLayer = opts.owner === "p1" ? getLayerById(p1Build.layerId) : getLayerById(p2Build.layerId);
+    const ownerBuild = opts.owner === "p1" ? p1Build : p2Build;
+    const fallbackLayer = getLayerById(ownerBuild.layerId);
+    const ownerCfg = getBladeCombatConfig(ownerBuild.layerId);
+    const ownerModelPortrait = opts.owner === "p1" ? p1PortraitRef.current : p2PortraitRef.current;
+    // Always show THIS blade's dedicated 16:9 banner first; if missing, show its own 3D model (never another blade's art)
+    const bannerSrc =
+      opts.image ||
+      ownerCfg.presentation.bannerImage ||
+      fallbackLayer.cutsceneImage ||
+      ownerModelPortrait ||
+      "";
     setCutscene({
       uid: cutsceneUidRef.current,
       owner: opts.owner,
@@ -256,11 +267,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       specialName: opts.specialName,
       abilityName: opts.abilityName,
       abilityDesc: opts.abilityDesc,
-      image:
-        (opts.owner === "p1" ? p1PortraitRef.current : p2PortraitRef.current) ??
-        opts.image ??
-        fallbackLayer.cutsceneImage ??
-        "/assets/cutscenes/cutscene-fire-drake.jpg",
+      image: bannerSrc,
+      tacticalTag: ownerCfg.presentation.tacticalTag,
       accentColor: opts.accentColor,
       durationMs: clampedDuration,
     });
@@ -739,6 +747,27 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     counterRingMesh.visible = false;
     scene.add(counterRingMesh);
 
+    // Pre-allocated Energy Shield Spheres (Guard / Vault Bastion energy dome)
+    const shieldSphereGeo = new THREE.IcosahedronGeometry(0.92, 1);
+    const createShieldSphere = (hexColor: string) => {
+      const mat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(hexColor),
+        transparent: true,
+        opacity: 0.24,
+        wireframe: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const m = new THREE.Mesh(shieldSphereGeo, mat);
+      m.visible = false;
+      scene.add(m);
+      return m;
+    };
+    const p1LayerInfoInit = getLayerById(p1Build.layerId);
+    const p2LayerInfoInit = getLayerById(p2Build.layerId);
+    const p1ShieldSphere = createShieldSphere(p1Build.customColours?.emissive ?? p1LayerInfoInit.emissiveColor);
+    const p2ShieldSphere = createShieldSphere(p2Build.customColours?.emissive ?? p2LayerInfoInit.emissiveColor);
+
     // Volumetric 3D Tapered Ribbon Energy Trails (Zero-allocation vertex buffer updates)
     const TRAIL_SEGMENTS = 26;
     const createRibbonTrail = (hex: string) => {
@@ -779,7 +808,12 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const railBlueTrailColor = new THREE.Color(0x38bdf8);
 
     // Preload Cutscene Artworks off-screen so Special triggers have zero decode hitch
-    [p1Layer.cutsceneImage, p2Layer.cutsceneImage].forEach((src) => {
+    const p1CfgInit = getBladeCombatConfig(p1Build.layerId);
+    const p2CfgInit = getBladeCombatConfig(p2Build.layerId);
+    [
+      p1CfgInit.presentation.bannerImage ?? p1Layer.cutsceneImage,
+      p2CfgInit.presentation.bannerImage ?? p2Layer.cutsceneImage,
+    ].forEach((src) => {
       if (src) {
         const img = new Image();
         img.src = src;
@@ -1282,13 +1316,18 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       isDashClash: boolean
     ) => {
       clashPulse = Math.min(1.0, clashPulse + (isBurst ? 0.95 : isDashClash ? 0.65 : 0.42 + force * 0.22));
-      sharedVfx.emitCollision(x, y, z, force, isDashClash ? 0x38bdf8 : 0xf59e0b, isDashClash, isBurst);
+      const p1ColHex = p1BaseTrailColor.getHex();
+      const p2ColHex = p2BaseTrailColor.getHex();
+      sharedVfx.emitCollision(x, y, z, force, isDashClash ? p1ColHex : p2ColHex, isDashClash, isBurst);
+      if (force >= BATTLE_CONFIG.heavyHit.impactForceThreshold || isDashClash) {
+        sharedVfx.emitCollision(x, y, z, force * 0.72, p1ColHex, isDashClash, isBurst);
+      }
 
-      // Light clashes stay subtle (small sparks only); heavy/burst clashes fire full cascades
+      // Light clashes stay subtle; heavy/burst clashes fire sparks in BOTH blades' colours!
       const isLightClash = !isBurst && !isDashClash && force < BATTLE_CONFIG.heavyHit.impactForceThreshold;
       const sparkCount = isLightClash
-        ? 4
-        : Math.min(BATTLE_CONFIG.flash.maxClashParticles - 4, isBurst ? 12 : Math.round(5 + force * 4));
+        ? 6
+        : Math.min(BATTLE_CONFIG.flash.maxClashParticles - 4, isBurst ? 14 : Math.round(6 + force * 4));
       for (let i = 0; i < sparkCount; i++) {
         const s = allocSlot(sparkPool);
         s.active = true;
@@ -1299,7 +1338,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         s.mesh.rotation.set(0, -angle, 0);
         s.mesh.scale.setScalar(0.85);
         (s.mesh.material as THREE.MeshBasicMaterial).color.setHex(
-          isBurst ? 0xfacc15 : i % 3 === 2 ? 0xfbbf24 : 0xf97316
+          isBurst && i % 3 === 2 ? 0xfacc15 : i % 2 === 0 ? p1ColHex : p2ColHex
         );
         s.vx = Math.cos(angle) * speed;
         s.vy = 2.4 + Math.random() * 4.2;
@@ -2316,8 +2355,28 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             if (stepOut.dashTriggered) {
               const dActor = stepOut.dashTriggered === "p1" ? sim.p1 : sim.p2;
               const dTheme = getBladeVfxTheme(dActor.build.layerId);
+              const dCfg = getBladeCombatConfig(dActor.build.layerId);
               const dLen = Math.hypot(dActor.vx, dActor.vz) || 1;
               sharedVfx.emitDash(dActor.x, dActor.y, dActor.z, dActor.vx / dLen, dActor.vz / dLen, dTheme.emissiveHex);
+              if (dCfg.presentation.energyPreset === "jagged_cyan_lightning") {
+                for (let bIdx = 0; bIdx < 4; bIdx++) {
+                  const bolt = allocSlot(boltPool);
+                  bolt.active = true;
+                  bolt.mesh.visible = true;
+                  const ang = (bIdx / 4) * Math.PI * 2 + Math.random() * 0.5;
+                  bolt.mesh.position.set(dActor.x + Math.cos(ang) * 0.45, dActor.y + 0.3, dActor.z + Math.sin(ang) * 0.45);
+                  bolt.mesh.rotation.set(Math.random() * 0.8, ang, (Math.random() - 0.5) * 1.4);
+                  bolt.mesh.scale.setScalar(1.0);
+                  (bolt.mesh.material as THREE.MeshBasicMaterial).color.setHex(bIdx % 2 === 0 ? 0x00e5ff : 0xbae6fd);
+                  bolt.vx = dActor.vx * 0.35;
+                  bolt.vy = 0.6;
+                  bolt.vz = dActor.vz * 0.35;
+                  bolt.life = 0;
+                  bolt.maxLife = 0.22;
+                  bolt.growRate = 0;
+                  bolt.baseOpacity = 0.92;
+                }
+              }
               soundEngine.playDash();
               triggerSpeedLines(stepOut.jumpTriggered ? 440 : 360);
             }
@@ -2338,6 +2397,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             });
 
             stepOut.dodgeEvents.forEach((de) => {
+              const deActor = de.owner === "p1" ? sim.p1 : sim.p2;
+              const deCfg = getBladeCombatConfig(deActor.build.layerId);
               const ghost = allocSlot(afterimagePool);
               ghost.active = true;
               ghost.mesh.visible = true;
@@ -2351,6 +2412,38 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               ghost.maxLife = 0.28;
               ghost.growRate = 1.6;
               ghost.baseOpacity = 0.58;
+              if (deCfg.presentation.dodgeTrailPreset === "electric_blink") {
+                for (let b = 0; b < 5; b++) {
+                  const bolt = allocSlot(boltPool);
+                  bolt.active = true;
+                  bolt.mesh.visible = true;
+                  const ang = (b / 5) * Math.PI * 2 + Math.random() * 0.4;
+                  bolt.mesh.position.set(de.x + Math.cos(ang) * 0.35, de.y + 0.28, de.z + Math.sin(ang) * 0.35);
+                  bolt.mesh.rotation.set(Math.random() * 1.1, ang, (Math.random() - 0.5) * 1.2);
+                  bolt.mesh.scale.setScalar(1.1);
+                  (bolt.mesh.material as THREE.MeshBasicMaterial).color.setHex(b % 2 === 0 ? 0x00e5ff : 0xe0f2fe);
+                  bolt.vx = (deActor.vx - 0) * 0.25;
+                  bolt.vy = 0.4;
+                  bolt.vz = (deActor.vz - 0) * 0.25;
+                  bolt.life = 0;
+                  bolt.maxLife = 0.22;
+                  bolt.growRate = 0;
+                  bolt.baseOpacity = 0.94;
+                }
+                const ring = allocSlot(wavePool);
+                ring.active = true;
+                ring.mesh.visible = true;
+                ring.mesh.position.set(de.x, de.y + 0.14, de.z);
+                ring.mesh.scale.setScalar(0.8);
+                (ring.mesh.material as THREE.MeshBasicMaterial).color.setHex(0x00e5ff);
+                ring.vx = 0;
+                ring.vy = 0;
+                ring.vz = 0;
+                ring.life = 0;
+                ring.maxLife = 0.24;
+                ring.growRate = 8.5;
+                ring.baseOpacity = 0.72;
+              }
               soundEngine.playDash();
               triggerSpeedLines(240);
             });
@@ -2669,6 +2762,20 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           }
           const surge = 0.96 + Math.sin(now * 0.04) * 0.12 + speedNorm * 0.22;
           rig.dashEnergyGroup.scale.set(surge, surge, surge * 1.15);
+        }
+
+        // Energy Shield Sphere during Guard or active Shield Shell
+        const shieldMesh = isP1 ? p1ShieldSphere : p2ShieldSphere;
+        const shieldActive =
+          !state.bursted &&
+          !state.ringOut &&
+          (state.shieldBuffTimer > 0 || (state.state === "active" && state.activeAction === "guard"));
+        shieldMesh.visible = shieldActive;
+        if (shieldActive) {
+          shieldMesh.position.set(state.x, state.y + 0.22, state.z);
+          shieldMesh.rotation.y += rawDt * 2.2;
+          const pulse = 1.0 + Math.sin(now * 0.015) * 0.05;
+          shieldMesh.scale.setScalar(pulse);
         }
 
         // Ground Contact Shadow fades when airborne
@@ -3475,6 +3582,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       lockBeamMat.dispose();
       counterRingGeo.dispose();
       counterRingMat.dispose();
+      shieldSphereGeo.dispose();
+      (p1ShieldSphere.material as THREE.Material).dispose();
+      (p2ShieldSphere.material as THREE.Material).dispose();
       afterimagePass.dispose();
       ue5GradePass.dispose();
       renderer.dispose();
@@ -3556,7 +3666,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       {cutscene && (
         <div
           key={cutscene.uid}
-          className={`pointer-events-none absolute top-[76px] z-30 flex ${
+          className={`pointer-events-none absolute top-[104px] z-30 flex ${
             cutscene.owner === "p1" ? "left-4 justify-start" : "right-4 justify-end"
           }`}
         >
@@ -3574,23 +3684,28 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               className="w-1 h-8 rounded-full shrink-0"
               style={{ backgroundColor: cutscene.accentColor }}
             />
-            <div className="w-11 h-11 rounded border border-white/25 bg-slate-900/90 overflow-hidden shrink-0">
-              <img
-                src={cutscene.image}
-                alt={cutscene.bladeName}
-                className="animate-cutscene-art w-full h-full object-contain"
-              />
-            </div>
+            {cutscene.image ? (
+              <div className="w-[78px] h-[44px] rounded border border-white/25 bg-slate-900/90 overflow-hidden shrink-0">
+                <img
+                  src={cutscene.image}
+                  alt={cutscene.bladeName}
+                  className="animate-cutscene-art w-full h-full object-cover"
+                />
+              </div>
+            ) : null}
             <div className="min-w-0 flex flex-col">
               <div className="flex items-center gap-1.5">
                 <span
                   className="px-1.5 py-0.2 rounded text-[8px] font-display font-black uppercase tracking-wider text-slate-950 shrink-0"
                   style={{ backgroundColor: cutscene.accentColor }}
                 >
+                  {cutscene.tacticalTag}
+                </span>
+                <span className="text-[9px] font-bold text-white uppercase truncate">
                   {cutscene.bladeName}
                 </span>
-                <span className="text-[9px] font-semibold text-slate-300 truncate">
-                  {cutscene.ownerName}
+                <span className="text-[8px] font-semibold text-slate-400 truncate">
+                  · {cutscene.ownerName}
                 </span>
               </div>
               <span className="font-display text-xs font-black italic uppercase tracking-wide text-white truncate">

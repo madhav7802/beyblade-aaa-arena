@@ -155,10 +155,40 @@ export interface BladeVfxBurstProfile {
   sparkVySpread: number;
 }
 
+export type TacticalRoleTag = "OFFENSE" | "DEFENSE" | "STAMINA" | "BALANCE";
+
+export type BladeEnergyPreset =
+  | "jagged_cyan_lightning"
+  | "twin_slash_embers"
+  | "gold_shockwave_crown"
+  | "violet_moon_mist"
+  | "cyan_runes_shards"
+  | "molten_forge_sparks";
+
+export type BladeDodgeTrailPreset =
+  | "electric_blink"
+  | "claw_afterimage"
+  | "gold_shield_flash"
+  | "ghost_wolf_blur"
+  | "stone_wall_brace";
+
+export interface BladePresentationProfile {
+  model: string;
+  modelSheet?: string;
+  energyVfx: string;
+  energyPreset: BladeEnergyPreset;
+  movement: string;
+  dodgeTrail: string;
+  dodgeTrailPreset: BladeDodgeTrailPreset;
+  bannerImage?: string;
+  tacticalTag: TacticalRoleTag;
+}
+
 /** Per-blade canonical config data: passive, new 3 actions + dodge + patterns, classic beast arts, awakening & VFX. */
 export interface BladeCombatConfig {
   id: string;
   specialType: SpecialMoveType;
+  presentation: BladePresentationProfile;
   passive: BladePassiveProfile;
   awakening: BladeAwakeningProfile;
   actions: {

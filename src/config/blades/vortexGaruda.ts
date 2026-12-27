@@ -4,6 +4,16 @@ import { BladeCombatConfig } from "@/config/blades/types";
 export const VORTEX_GARUDA_CONFIG: BladeCombatConfig = {
   id: "vortex_garuda",
   specialType: "vortex_cyclone",
+  presentation: {
+    model: "/assets/models/blade-vortex-garuda.glb",
+    modelSheet: "/assets/models/ref-vortex-garuda.jpg",
+    energyVfx: "jagged cyan lightning",
+    energyPreset: "jagged_cyan_lightning",
+    movement: "zigzag bursts",
+    dodgeTrail: "electric blink",
+    dodgeTrailPreset: "electric_blink",
+    tacticalTag: "STAMINA",
+  },
   passive: {
     name: "Laminar Gale Levitation",
     description: "75% lower floor drag and -35% spin decay while pulling rivals inward with cyclones.",

@@ -4,6 +4,16 @@ import { BladeCombatConfig } from "@/config/blades/types";
 export const ECLIPSE_SCYTHE_CONFIG: BladeCombatConfig = {
   id: "eclipse_scythe",
   specialType: "void_drain",
+  presentation: {
+    model: "/assets/models/blade-eclipse-scythe.glb",
+    modelSheet: "/assets/models/ref-eclipse-scythe.jpg",
+    energyVfx: "violet moon arcs, mist",
+    energyPreset: "violet_moon_mist",
+    movement: "circling hunt, rear attack",
+    dodgeTrail: "ghost wolf blur",
+    dodgeTrailPreset: "ghost_wolf_blur",
+    tacticalTag: "STAMINA",
+  },
   passive: {
     name: "Abyssal Spin Siphon",
     description: "Steals spin on every contact and target-lock strike, escalating into a 3.4m drain aura while awakened.",

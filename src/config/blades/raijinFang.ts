@@ -4,6 +4,16 @@ import { BladeCombatConfig } from "@/config/blades/types";
 export const RAIJIN_FANG_CONFIG: BladeCombatConfig = {
   id: "raijin_fang",
   specialType: "thunder_uppercut",
+  presentation: {
+    model: "/assets/models/blade-raijin-fang.glb",
+    modelSheet: "/assets/models/ref-raijin-fang.jpg",
+    energyVfx: "cyan runes, rock shards",
+    energyPreset: "cyan_runes_shards",
+    movement: "straight charge, hard to push",
+    dodgeTrail: "stone-wall brace",
+    dodgeTrailPreset: "stone_wall_brace",
+    tacticalTag: "OFFENSE",
+  },
   passive: {
     name: "Volt Breaker Surge",
     description: "Awakening unlocks 20.5 m/s overdrive speed, faster Dash windup, and electrified clash hit-stops.",

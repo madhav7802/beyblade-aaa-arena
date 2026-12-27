@@ -4,6 +4,16 @@ import { BladeCombatConfig } from "@/config/blades/types";
 export const CHRONOS_PRISM_CONFIG: BladeCombatConfig = {
   id: "chronos_valkyrie",
   specialType: "chronos_equilibrium",
+  presentation: {
+    model: "/assets/models/blade-chronos-prism.glb",
+    modelSheet: "/assets/models/ref-chronos-prism.jpg",
+    energyVfx: "golden shockwave, crown rays",
+    energyPreset: "gold_shockwave_crown",
+    movement: "heavy centre hold, roar push",
+    dodgeTrail: "gold shield flash",
+    dodgeTrailPreset: "gold_shield_flash",
+    tacticalTag: "BALANCE",
+  },
   passive: {
     name: "Sovereign Dual-Stance",
     description: "Switches stance automatically: +25% Attack leading RPM, -35% DMG taken behind, +45% faster action recovery.",

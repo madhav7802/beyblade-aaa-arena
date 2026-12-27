@@ -4,6 +4,15 @@ import { BladeCombatConfig } from "@/config/blades/types";
 export const VULCAN_TORQ_CONFIG: BladeCombatConfig = {
   id: "vulcan_torq",
   specialType: "molten_eruption",
+  presentation: {
+    model: "/assets/models/blade-raijin-fang.glb",
+    energyVfx: "molten forge sparks, shockwaves",
+    energyPreset: "molten_forge_sparks",
+    movement: "heavy anvil surge, wall brace",
+    dodgeTrail: "stone-wall brace",
+    dodgeTrailPreset: "stone_wall_brace",
+    tacticalTag: "DEFENSE",
+  },
   passive: {
     name: "Molten Wall Anchor",
     description: "Halves wall spin loss; Tempered Shield & Awakening nullify wall drain with +30% clash DMG and -45% DMG taken.",
