@@ -1,7 +1,16 @@
-import { BladeComboMove, SpecialMoveType } from "@/types/game";
+import { BladeComboMove, BladeMoveTuning, SpecialMoveType } from "@/types/game";
 
 export type TopActionState = "idle" | "windup" | "active" | "recover" | "stunned";
-export type TopActionType = "dash" | "guard" | "feint" | "dodge" | "special";
+export type TopActionType =
+  | "dash"
+  | "guard"
+  | "feint"
+  | "dodge"
+  | "special"
+  | "zigzag_blitz"
+  | "meteor_strike"
+  | "signature_art"
+  | "aerial_intercept";
 export type ActionDirectionVariant = "neutral" | "forward" | "side" | "back";
 export type MovementPatternType = "orbit" | "flower" | "zigzag" | "figure_eight";
 
@@ -88,6 +97,25 @@ export interface BladeSpecialConfig {
   hitStopSec: number;
 }
 
+export interface BladeSignatureArtConfig {
+  replaceVelocity: boolean;
+  velScale: number;
+  forwardSpeed: number;
+  tangentSpeed: number;
+  minVy: number;
+  rpmGain: number;
+  burstHeal: number;
+  surgeSec: number;
+  shieldSec: number;
+  dashTimer: number;
+  aoeRadius: number;
+  aoeRadialImpulse: number;
+  aoeVy: number;
+  stealRpmRatio: number;
+  stealRpmCap: number;
+  stealBurstHeal: number;
+}
+
 export interface BladePassiveProfile {
   name: string;
   description: string;
@@ -95,7 +123,9 @@ export interface BladePassiveProfile {
   spinEqualizationOptOut: boolean;
   baseContactStealRpm: number;
   wallDrainScale: number;
+  shieldMitigation: number;
   shieldCounterReflect: boolean;
+  targetLockStealRpm: number;
 }
 
 export interface BladeAwakeningProfile {
@@ -125,7 +155,7 @@ export interface BladeVfxBurstProfile {
   sparkVySpread: number;
 }
 
-/** Per-blade canonical config data: passive, 3 actions (+ dodge/variants/pattern), awakening & VFX. */
+/** Per-blade canonical config data: passive, new 3 actions + dodge + patterns, classic beast arts, awakening & VFX. */
 export interface BladeCombatConfig {
   id: string;
   specialType: SpecialMoveType;
@@ -138,6 +168,8 @@ export interface BladeCombatConfig {
     dodge: BladeDodgeConfig;
     special: BladeSpecialConfig;
   };
+  signatureArt: BladeSignatureArtConfig;
+  moveTuning: BladeMoveTuning;
   moves: BladeComboMove[];
   vfx: BladeVfxBurstProfile;
 }

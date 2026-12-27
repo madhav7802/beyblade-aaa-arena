@@ -8,7 +8,13 @@ import {
   StadiumConfig,
   UpgradeLevels,
 } from "@/types/game";
-import { computeBuildPhysics, getBladeCombatConfig, getLayerById } from "@/data/partsCatalog";
+import {
+  computeBuildPhysics,
+  getBladeCombatConfig,
+  getBladeMoveSet,
+  getBladeMoveTuning,
+  getLayerById,
+} from "@/data/partsCatalog";
 import {
   ActionDirectionVariant,
   BladeCombatConfig,
@@ -26,19 +32,62 @@ export type { ActionDirectionVariant, MovementPatternType, TopActionState, TopAc
 export interface ControlInput {
   moveX: number; // -1..1
   moveZ: number; // -1..1
-  /** Primary 3-action input. */
+  /** Primary triangle & special action input. */
   action?: "dash" | "guard" | "special" | null;
   /** True when holding Back relative to movement/opponent (turns Guard into Feint). */
   backHeld?: boolean;
-  /** Double-tap arrow vector for sidestep dodge (0.25s i-frames, 1s cooldown). */
+  /** 360° directional vector for X + Arrow Dodge (0.25s i-frames, 0.75s cooldown, 10 SP). */
   dodgeDir?: { x: number; z: number } | null;
-  /** Optional fallback fields for remote/legacy callers. */
+  /** Jump, Meteor Slam, and classic Blade Combo Arts. */
   dash?: boolean;
   jump?: boolean;
   special?: boolean;
   dashAimX?: number;
   dashAimZ?: number;
   sharpControl?: boolean;
+  comboMove?: ComboMoveKind | null;
+}
+
+export interface ComboTriggerEvent {
+  owner: "p1" | "p2";
+  kind: ComboMoveKind;
+  moveName: string;
+  shortEffect: string;
+  colorHex: string;
+}
+
+export interface MeteorImpactEvent {
+  x: number;
+  y: number;
+  z: number;
+  owner: "p1" | "p2";
+  colorHex: string;
+}
+
+export interface TargetLockEvent {
+  owner: "p1" | "p2";
+  kind: "window_open" | "perfect_hit" | "early_hit" | "counter_hit" | "missed";
+}
+
+export interface ClashEvent {
+  x: number;
+  y: number;
+  z: number;
+  force: number;
+  isBurst: boolean;
+  isSpecial: boolean;
+  isDashClash: boolean;
+  isHeavyHit: boolean;
+  isStrongClash: boolean;
+}
+
+export interface TriangleCounterEvent {
+  winner: "p1" | "p2";
+  loser: "p1" | "p2";
+  outcome: "GUARD_BLOCKED_DASH" | "FEINT_BROKE_GUARD" | "DASH_CAUGHT_FEINT";
+  x: number;
+  y: number;
+  z: number;
 }
 
 export interface DodgeTriggerEvent {
@@ -67,35 +116,6 @@ export interface TurnStreakEvent {
   colorHex: string;
 }
 
-export interface ComboTriggerEvent {
-  owner: "p1" | "p2";
-  kind: ComboMoveKind;
-  moveName: string;
-  shortEffect: string;
-  colorHex: string;
-}
-
-export interface ClashEvent {
-  x: number;
-  y: number;
-  z: number;
-  force: number;
-  isBurst: boolean;
-  isSpecial: boolean;
-  isDashClash: boolean;
-  isHeavyHit: boolean;
-  isStrongClash: boolean;
-}
-
-export interface TriangleCounterEvent {
-  winner: "p1" | "p2";
-  loser: "p1" | "p2";
-  outcome: "GUARD_BLOCKED_DASH" | "FEINT_BROKE_GUARD" | "DASH_CAUGHT_FEINT";
-  x: number;
-  y: number;
-  z: number;
-}
-
 export interface BladeState {
   id: "p1" | "p2";
   build: BladeBuild;
@@ -119,7 +139,7 @@ export interface BladeState {
   tiltZ: number;
   spinAngle: number;
 
-  // Canonical 5-state machine + single Spirit meter (0..100) + input buffer
+  // Canonical 5-state machine + unified Spirit meter (0..100) + input buffer
   state: TopActionState;
   stateTimer: number;
   activeAction: TopActionType | null;
@@ -131,8 +151,11 @@ export interface BladeState {
   spirit: number;
   specialBuffTimer: number;
 
-  // Dodge i-frames, Perfect-Dodge free counter & Special Movement Patterns
+  // Responsive 360° Dodge i-frames, Perfect-Dodge Counter & Special Movement Patterns
   dodgeCooldownTimer: number;
+  dodgeBufferedTimer: number;
+  dodgeBufferDirX: number;
+  dodgeBufferDirZ: number;
   invincibleTimer: number;
   freeCounterTimer: number;
   perfectDodgeConsumed: boolean;
@@ -146,6 +169,24 @@ export interface BladeState {
   prevVelX: number;
   prevVelZ: number;
   turnLineCooldown: number;
+
+  // Classic Jump, Meteor Slam, Aerial Target-Lock, Counter Window & Blade Arts
+  jumpCooldown: number;
+  surgeBuffTimer: number;
+  shieldBuffTimer: number;
+  comboArtCooldown: number;
+  meteorDiveActive: boolean;
+  aerialTargetTimer: number;
+  aerialLockDive: boolean;
+  targetLockWindowTimer: number;
+  targetLockPerfect: boolean;
+  counterLockWindowTimer: number;
+  counterLockActiveTimer: number;
+  counterCooldownTimer: number;
+  zigzagPhaseTimer: number;
+  zigzagCrossTriggered: boolean;
+  railDashTimer: number;
+  railDashDir: number;
 
   ringOut: boolean;
   bursted: boolean;
@@ -294,9 +335,12 @@ export function createInitialSimulation(
       bufferedAction: null,
       bufferedBackHeld: false,
       bufferedTimer: 0,
-      spirit: 25,
+      spirit: 45,
       specialBuffTimer: 0,
       dodgeCooldownTimer: 0,
+      dodgeBufferedTimer: 0,
+      dodgeBufferDirX: 0,
+      dodgeBufferDirZ: 0,
       invincibleTimer: 0,
       freeCounterTimer: 0,
       perfectDodgeConsumed: false,
@@ -310,6 +354,22 @@ export function createInitialSimulation(
       prevVelX: 0,
       prevVelZ: 0,
       turnLineCooldown: 0,
+      jumpCooldown: 0,
+      surgeBuffTimer: 0,
+      shieldBuffTimer: 0,
+      comboArtCooldown: 0,
+      meteorDiveActive: false,
+      aerialTargetTimer: 0,
+      aerialLockDive: false,
+      targetLockWindowTimer: 0,
+      targetLockPerfect: false,
+      counterLockWindowTimer: 0,
+      counterLockActiveTimer: 0,
+      counterCooldownTimer: 0,
+      zigzagPhaseTimer: 0,
+      zigzagCrossTriggered: false,
+      railDashTimer: 0,
+      railDashDir: 1,
       ringOut: false,
       bursted: false,
       aiAnglePhase: id === "p1" ? 0 : Math.PI,
@@ -373,6 +433,9 @@ export function computeAiInput(
   let moveZ = 0;
   let action: "dash" | "guard" | "special" | null = null;
   let backHeld = false;
+  let jump = false;
+  let comboMove: ComboMoveKind | null = null;
+  let dodgeDir: { x: number; z: number } | null = null;
 
   if (aiR > dishR * 0.77) {
     moveX = (-ai.x / aiR) * 1.1;
@@ -405,30 +468,30 @@ export function computeAiInput(
     moveZ = lead ? aimZ * 0.9 : (-ai.z / aiR) * 0.6 + aimZ * 0.4;
   }
 
-  // Deterministic 3-action triangle AI when idle
-  if (ai.state === "idle") {
-    const p1DoingDash = target.activeAction === "dash" && (target.state === "windup" || target.state === "active");
-    const p1DoingGuard = target.activeAction === "guard" && (target.state === "windup" || target.state === "active");
-    const p1DoingFeint = target.activeAction === "feint" && (target.state === "windup" || target.state === "active");
+  // AI uses Special, Triangle actions, Dodge & classic Blade Combo Arts
+  const p1DoingDash = target.activeAction === "dash" && (target.state === "windup" || target.state === "active");
+  const p1DoingGuard = target.activeAction === "guard" && (target.state === "windup" || target.state === "active");
+  const p1DoingFeint = target.activeAction === "feint" && (target.state === "windup" || target.state === "active");
 
-    if (ai.spirit >= cfg.actions.special.spiritCost && dist < 5.6) {
-      action = "special";
+  if (ai.spirit >= cfg.actions.special.spiritCost && dist < 5.6) {
+    action = "special";
+  } else if (ai.counterLockWindowTimer > 0 && ai.counterLockWindowTimer < 0.62 && diff >= 0.55) {
+    comboMove = "counter_lock_intercept";
+  } else if (ai.state === "idle") {
+    if (p1DoingDash && dist < 3.0 && ai.dodgeCooldownTimer <= 0 && ai.spirit >= cfg.actions.dodge.spiritCost && cls === "Stamina" && diff >= 0.6) {
+      dodgeDir = { x: -aimZ, z: aimX };
     } else if (p1DoingDash && dist < 3.4 && diff >= 0.45) {
-      action = "guard"; // Guard > Dash
+      action = "guard";
     } else if (p1DoingGuard && dist < 3.4 && diff >= 0.55) {
       action = "guard";
-      backHeld = true; // Feint (Guard + back) > Guard
+      backHeld = true;
     } else if (p1DoingFeint && ai.spirit >= cfg.actions.dash.spiritCost && dist < 4.5 && diff >= 0.55) {
-      action = "dash"; // Dash > Feint
-    } else if (playerClosingSpeed > 4.5 && dist < 2.6 && cls === "Defense") {
-      action = "guard";
-    } else if (
-      ai.spirit >= cfg.actions.dash.spiritCost &&
-      dist > 1.3 &&
-      dist < 5.4 &&
-      ai.rpm > 450 &&
-      ai.lastHitAge > 0.65
-    ) {
+      action = "dash";
+    } else if (diff >= 0.65 && ai.comboArtCooldown <= 0 && ai.rpm > 380 && dist > 1.8 && dist < 4.8 && ai.lastHitAge > 0.9) {
+      if (cls === "Attack" && dist > 2.8) comboMove = "zigzag_blitz";
+      else if (cls === "Defense" && dist < 3.1 && playerClosingSpeed > 2.2) comboMove = "signature_art";
+      else if ((cls === "Stamina" || cls === "Balance") && dist < 3.6) comboMove = "meteor_strike";
+    } else if (ai.spirit >= cfg.actions.dash.spiritCost && dist > 1.4 && dist < 5.4 && ai.rpm > 450 && ai.lastHitAge > 0.7) {
       action = "dash";
     }
   }
@@ -439,9 +502,11 @@ export function computeAiInput(
     moveZ: (moveZ / mLen) * (0.72 + diff * 0.38),
     action,
     backHeld,
+    dodgeDir,
     dash: action === "dash",
-    jump: action === "guard",
+    jump,
     special: action === "special",
+    comboMove,
     dashAimX: aimX,
     dashAimZ: aimZ,
   };
@@ -474,17 +539,19 @@ function enterBladeAction(
   if (blade.ringOut || blade.bursted || blade.state === "stunned") return false;
 
   if (action === "dodge") {
-    if (
-      blade.dodgeCooldownTimer > 0 ||
-      (blade.state !== "idle" && blade.state !== "recover") ||
-      blade.spirit < cfg.actions.dodge.spiritCost
-    ) {
+    // Dodge can cancel idle, windup, recover, or even non-special active moves (e.g. guard/dash) for crisp responsiveness
+    const canCancelState =
+      blade.activeAction !== "special" &&
+      blade.activeAction !== "dodge";
+    if (!canCancelState || blade.dodgeCooldownTimer > 0 || blade.spirit < cfg.actions.dodge.spiritCost) {
       return false;
     }
     blade.spirit = Math.max(0, blade.spirit - cfg.actions.dodge.spiritCost);
     blade.dodgeCooldownTimer = cfg.actions.dodge.cooldownSec;
     blade.invincibleTimer = cfg.actions.dodge.activeSec;
     blade.perfectDodgeConsumed = false;
+    blade.bufferedAction = null;
+    blade.bufferedTimer = 0;
     blade.state = "active";
     blade.stateTimer = cfg.actions.dodge.activeSec;
     blade.activeAction = "dodge";
@@ -497,9 +564,7 @@ function enterBladeAction(
 
   if (action === "special") {
     if (blade.spirit < cfg.actions.special.spiritCost) return false;
-    if (sim.elapsed - sim.lastAwakeningTime < 5.0) {
-      return false;
-    }
+    if (sim.elapsed - sim.lastAwakeningTime < 5.0) return false;
     blade.spirit = Math.max(0, blade.spirit - cfg.actions.special.spiritCost);
     specialDrainDealtMap.set(blade, 0);
     sim.lastAwakeningTime = sim.elapsed;
@@ -532,6 +597,7 @@ function enterBladeAction(
     blade.activeAction = "dash";
     blade.actionVariant = variant;
     blade.actionApplied = false;
+    blade.railDashDir = blade.build.spinDirection === "cw" ? 1 : -1;
     return true;
   }
 
@@ -544,13 +610,17 @@ function enterBladeAction(
     return true;
   }
 
-  // Guard
-  blade.state = "windup";
-  blade.stateTimer = cfg.actions.guard.windupSec;
-  blade.activeAction = "guard";
-  blade.actionVariant = "neutral";
-  blade.actionApplied = false;
-  return true;
+  if (action === "guard") {
+    blade.state = "windup";
+    blade.stateTimer = cfg.actions.guard.windupSec;
+    blade.activeAction = "guard";
+    blade.actionVariant = "neutral";
+    blade.actionApplied = false;
+    return true;
+  }
+
+  // Fallback for direct special check
+  return foe !== null && false;
 }
 
 /** Advance real-time hit-stop freeze owned inside physics. */
@@ -561,7 +631,6 @@ export function advanceHitStop(sim: ArenaSimulation, realDt: number): void {
   }
 }
 
-/** Public helper for triggering Special cleanly via state machine. */
 export function triggerBladeSpecial(sim: ArenaSimulation, blade: BladeState, foe: BladeState): boolean {
   const cfg = getBladeCombatConfig(blade.build.layerId);
   return enterBladeAction(sim, blade, foe, cfg, "special", "neutral");
@@ -571,7 +640,7 @@ function resolveRequestedInput(
   input: ControlInput,
   b: BladeState,
   foe: BladeState
-): { action: TopActionType | null; variant: ActionDirectionVariant } {
+): { action: "dash" | "guard" | "feint" | "special" | null; variant: ActionDirectionVariant } {
   const fdx = foe.x - b.x;
   const fdz = foe.z - b.z;
   const fLen = Math.hypot(fdx, fdz) || 1;
@@ -587,13 +656,10 @@ function resolveRequestedInput(
   const dotSide = Math.abs(moveNx * tx + moveNz * tz);
   const isBack = Boolean(input.backHeld) || (moveMag > 0.15 && dotForward <= -0.35);
 
-  let req: TopActionType | null = null;
+  let req: "dash" | "guard" | "feint" | "special" | null = null;
   if (input.action === "special" || input.special) req = "special";
-  else if (input.action === "guard" || input.jump) {
-    req = isBack ? "feint" : "guard";
-  } else if (input.action === "dash" || input.dash) {
-    req = "dash";
-  }
+  else if (input.action === "guard") req = isBack ? "feint" : "guard";
+  else if (input.action === "dash" || input.dash) req = "dash";
 
   if (req === "dash") {
     if (dotForward >= 0.45) return { action: "dash", variant: "forward" };
@@ -622,17 +688,23 @@ export function stepSimulation(
   specialTriggered: "p1" | "p2" | null;
   specialsTriggered: ("p1" | "p2")[];
   dashTriggered: "p1" | "p2" | null;
+  jumpTriggered: "p1" | "p2" | null;
   comboTriggered: ComboTriggerEvent | null;
+  meteorImpacts: MeteorImpactEvent[];
+  targetLockEvent: TargetLockEvent | null;
 } {
   const clashes: ClashEvent[] = [];
   const triangleCounters: TriangleCounterEvent[] = [];
   const dodgeEvents: DodgeTriggerEvent[] = [];
   const perfectDodgeEvents: PerfectDodgeEvent[] = [];
   const turnEvents: TurnStreakEvent[] = [];
+  const meteorImpacts: MeteorImpactEvent[] = [];
   let specialTriggered: "p1" | "p2" | null = null;
   const specialsTriggered: ("p1" | "p2")[] = [];
   let dashTriggered: "p1" | "p2" | null = null;
+  let jumpTriggered: "p1" | "p2" | null = null;
   let comboTriggered: ComboTriggerEvent | null = null;
+  let targetLockEvent: TargetLockEvent | null = null;
 
   if (sim.finished) {
     return {
@@ -644,7 +716,10 @@ export function stepSimulation(
       specialTriggered,
       specialsTriggered,
       dashTriggered,
+      jumpTriggered,
       comboTriggered,
+      meteorImpacts,
+      targetLockEvent,
     };
   }
 
@@ -664,7 +739,10 @@ export function stepSimulation(
       specialTriggered,
       specialsTriggered,
       dashTriggered,
+      jumpTriggered,
       comboTriggered,
+      meteorImpacts,
+      targetLockEvent,
     };
   }
 
@@ -686,14 +764,36 @@ export function stepSimulation(
       return;
     }
 
+    const isAwakened = b.specialBuffTimer > 0;
+    const rate = isAwakened ? activeCfg.awakening.cooldownRate : 1.0;
+
     b.lastHitAge += dt;
+    if (b.rpm > 200) {
+      b.spirit = Math.min(100, b.spirit + 3.5 * dt * b.stats.ultimateChargeRate);
+    }
     b.specialBuffTimer = Math.max(0, b.specialBuffTimer - dt);
     b.dodgeCooldownTimer = Math.max(0, b.dodgeCooldownTimer - dt);
+    b.dodgeBufferedTimer = Math.max(0, b.dodgeBufferedTimer - dt);
     b.invincibleTimer = Math.max(0, b.invincibleTimer - dt);
     b.freeCounterTimer = Math.max(0, b.freeCounterTimer - dt);
     b.turnLineCooldown = Math.max(0, b.turnLineCooldown - dt);
     b.patternTimer = Math.max(0, b.patternTimer - dt);
     if (b.patternTimer === 0) b.patternType = null;
+
+    b.jumpCooldown = Math.max(0, b.jumpCooldown - dt * rate);
+    b.surgeBuffTimer = Math.max(0, b.surgeBuffTimer - dt);
+    b.shieldBuffTimer = Math.max(0, b.shieldBuffTimer - dt);
+    b.comboArtCooldown = Math.max(0, b.comboArtCooldown - dt * rate);
+    b.counterLockActiveTimer = Math.max(0, b.counterLockActiveTimer - dt);
+    b.counterCooldownTimer = Math.max(0, b.counterCooldownTimer - dt);
+    if (b.counterLockWindowTimer > 0) b.counterLockWindowTimer = Math.max(0, b.counterLockWindowTimer - dt);
+    if (b.targetLockWindowTimer > 0) {
+      b.targetLockWindowTimer = Math.max(0, b.targetLockWindowTimer - dt);
+      if (b.targetLockWindowTimer === 0 && b.aerialTargetTimer <= 0 && !targetLockEvent) {
+        targetLockEvent = { owner: b.id, kind: "missed" };
+      }
+    }
+
     if (b.bufferedTimer > 0) {
       b.bufferedTimer = Math.max(0, b.bufferedTimer - dt);
       if (b.bufferedTimer === 0) {
@@ -701,15 +801,19 @@ export function stepSimulation(
         b.bufferedBackHeld = false;
       }
     }
-    const isAwakened = b.specialBuffTimer > 0;
-    const rate = isAwakened ? activeCfg.awakening.cooldownRate : 1.0;
 
-    // 0. Double-Tap Arrow Dodge (takes priority in idle or recover)
+    // 0. Responsive 360° Dodge (X + Arrow or Double-Tap Arrow + 0.18s input buffer!)
     if (input.dodgeDir && (input.dodgeDir.x !== 0 || input.dodgeDir.z !== 0)) {
       const dMag = Math.hypot(input.dodgeDir.x, input.dodgeDir.z) || 1;
+      b.dodgeBufferDirX = input.dodgeDir.x / dMag;
+      b.dodgeBufferDirZ = input.dodgeDir.z / dMag;
+      b.dodgeBufferedTimer = 0.18;
+    }
+    if (b.dodgeBufferedTimer > 0) {
       if (enterBladeAction(sim, b, foe, activeCfg, "dodge", "neutral")) {
-        b.dodgeDirX = input.dodgeDir.x / dMag;
-        b.dodgeDirZ = input.dodgeDir.z / dMag;
+        b.dodgeDirX = b.dodgeBufferDirX;
+        b.dodgeDirZ = b.dodgeBufferDirZ;
+        b.dodgeBufferedTimer = 0;
         dodgeEvents.push({
           owner: b.id,
           x: b.x,
@@ -720,10 +824,239 @@ export function stepSimulation(
       }
     }
 
-    // 1. State machine input request + 0.15s input buffering while busy
+    // Direction vectors to foe
+    const fdx = foe.x - b.x;
+    const fdz = foe.z - b.z;
+    const fDist = Math.hypot(fdx, fdz) || 1;
+    const foeNx = fdx / fDist;
+    const foeNz = fdz / fDist;
+    const spinSign = b.build.spinDirection === "cw" ? -1 : 1;
+    const foeTx = -foeNz * spinSign;
+    const foeTz = foeNx * spinSign;
+
+    const groundY = getDishHeight(b.x, b.z, sim.stadium);
     const arrowHeld = Math.hypot(input.moveX, input.moveZ) > 0.15;
-    const requested = resolveRequestedInput(input, b, foe);
-    if (requested.action && requested.action !== "dodge" && b.state !== "idle") {
+
+    // Physical beat-2 cross-whip for classic Zig-Zag Blitz
+    if (b.zigzagPhaseTimer > 0) {
+      b.zigzagPhaseTimer = Math.max(0, b.zigzagPhaseTimer - dt);
+      if (b.zigzagPhaseTimer <= 0.11 && !b.zigzagCrossTriggered) {
+        b.zigzagCrossTriggered = true;
+        const zCfg = activeCfg.moveTuning.zigzag;
+        b.vx = foeNx * zCfg.crossSpeed;
+        b.vz = foeNz * zCfg.crossSpeed;
+      }
+    }
+
+    // Classic Aerial Target-Lock homing guidance onto rival center
+    if (b.aerialTargetTimer > 0 && !foe.ringOut && !foe.bursted) {
+      b.aerialTargetTimer = Math.max(0, b.aerialTargetTimer - dt);
+      const isPerfectGuide = b.targetLockPerfect;
+      const leadTime = isPerfectGuide ? 0.04 : b.aerialTargetTimer > 0.44 ? 0.20 : 0.06;
+      const tx = foe.x + foe.vx * leadTime;
+      const tz = foe.z + foe.vz * leadTime;
+      const hdx = tx - b.x;
+      const hdz = tz - b.z;
+      const hDist = Math.hypot(hdx, hdz) || 1;
+      const chaseSpeed = isPerfectGuide ? 21.5 : b.aerialTargetTimer > 0.44 ? 13.0 : 16.4;
+      const steerGain = isPerfectGuide ? 18.5 : 11.5;
+      b.vx += ((hdx / hDist) * chaseSpeed - b.vx) * Math.min(1, steerGain * dt);
+      b.vz += ((hdz / hDist) * chaseSpeed - b.vz) * Math.min(1, steerGain * dt);
+      if (!b.aerialLockDive && (b.aerialTargetTimer <= (isPerfectGuide ? 0.36 : 0.46) || (hDist < 1.55 && b.vy < 4.5))) {
+        b.aerialLockDive = true;
+        b.vy = Math.min(b.vy, isPerfectGuide ? -19.5 : -17.2);
+      } else if (b.aerialLockDive) {
+        const yDiff = foe.y - b.y;
+        const targetVy = Math.max(-22, Math.min(-6, yDiff * 8.0));
+        b.vy += (targetVy - b.vy) * Math.min(1, 14 * dt);
+      }
+      if (b.aerialTargetTimer === 0) {
+        b.aerialLockDive = false;
+        b.targetLockPerfect = false;
+      }
+    }
+
+    // 1. Classic Jump & Combo Arts (can trigger cleanly whenever idle/airborne)
+    let comboHandled = false;
+    if (input.comboMove && b.state !== "stunned") {
+      const moves = getBladeMoveSet(b.build.layerId);
+      const chosenMove = moves.find((m) => m.kind === input.comboMove) ?? moves[0];
+      const tuning = activeCfg.moveTuning;
+
+      if (input.comboMove === "zigzag_blitz" && b.comboArtCooldown <= 0 && b.state === "idle") {
+        const z = tuning.zigzag;
+        b.vx = foeTx * z.lateralSpeed + foeNx * z.forwardSpeed;
+        b.vz = foeTz * z.lateralSpeed + foeNz * z.forwardSpeed;
+        b.zigzagPhaseTimer = 0.24;
+        b.zigzagCrossTriggered = false;
+        b.surgeBuffTimer = Math.max(b.surgeBuffTimer, z.surgeSec);
+        if (z.shieldSec > 0) b.shieldBuffTimer = Math.max(b.shieldBuffTimer, z.shieldSec);
+        if (z.rpmBoost > 0) b.rpm = Math.min(b.maxRpm, b.rpm + z.rpmBoost);
+        b.comboArtCooldown = 2.6;
+        b.spirit = Math.min(100, b.spirit + 8 * b.stats.ultimateChargeRate);
+        b.state = "active";
+        b.stateTimer = 0.55;
+        b.activeAction = "dash";
+        b.actionApplied = true;
+        dashTriggered = b.id;
+        comboHandled = true;
+        comboTriggered = { owner: b.id, kind: "zigzag_blitz", moveName: chosenMove.name, shortEffect: chosenMove.shortEffect, colorHex: activeLayer.emissiveColor };
+      } else if (input.comboMove === "meteor_strike" && b.comboArtCooldown <= 0) {
+        const m = tuning.meteor;
+        if (b.y <= groundY + 0.35) b.vy = m.hopVy + b.stats.orbitalGrip * 0.5;
+        else b.vy = Math.min(-10.5, b.vy - 9.5);
+        b.vx = foeNx * m.diveVx;
+        b.vz = foeNz * m.diveVx;
+        if (m.selfRpmBoost > 0) b.rpm = Math.min(b.maxRpm, b.rpm + m.selfRpmBoost);
+        b.meteorDiveActive = true;
+        b.jumpCooldown = 1.2;
+        b.comboArtCooldown = 2.6;
+        b.spirit = Math.min(100, b.spirit + 10 * b.stats.ultimateChargeRate);
+        b.state = "active";
+        b.stateTimer = 0.65;
+        b.activeAction = "dash";
+        b.actionApplied = true;
+        jumpTriggered = b.id;
+        dashTriggered = b.id;
+        comboHandled = true;
+        comboTriggered = { owner: b.id, kind: "meteor_strike", moveName: chosenMove.name, shortEffect: chosenMove.shortEffect, colorHex: activeLayer.emissiveColor };
+      } else if (input.comboMove === "signature_art" && b.comboArtCooldown <= 0 && b.state === "idle") {
+        const art = activeCfg.signatureArt;
+        if (art.replaceVelocity) {
+          b.vx = foeNx * art.forwardSpeed + foeTx * art.tangentSpeed;
+          b.vz = foeNz * art.forwardSpeed + foeTz * art.tangentSpeed;
+        } else {
+          if (art.velScale !== 1) { b.vx *= art.velScale; b.vz *= art.velScale; }
+          b.vx += foeNx * art.forwardSpeed + foeTx * art.tangentSpeed;
+          b.vz += foeNz * art.forwardSpeed + foeTz * art.tangentSpeed;
+        }
+        if (art.minVy > 0) b.vy = Math.max(b.vy, art.minVy);
+        if (art.rpmGain > 0) b.rpm = Math.min(b.maxRpm, b.rpm + art.rpmGain);
+        if (art.burstHeal > 0) b.burstHp = Math.min(b.maxBurstHp, b.burstHp + art.burstHeal);
+        if (art.surgeSec > 0) b.surgeBuffTimer = Math.max(b.surgeBuffTimer, art.surgeSec);
+        if (art.shieldSec > 0) b.shieldBuffTimer = Math.max(b.shieldBuffTimer, art.shieldSec);
+        if (art.aoeRadius > 0 && fDist < art.aoeRadius && !foe.ringOut && !foe.bursted) {
+          if (art.aoeRadialImpulse !== 0) { foe.vx += foeNx * art.aoeRadialImpulse; foe.vz += foeNz * art.aoeRadialImpulse; }
+          if (art.aoeVy > 0) foe.vy = Math.max(foe.vy, art.aoeVy);
+          if (art.stealRpmCap > 0) {
+            const dr = Math.min(foe.rpm * art.stealRpmRatio, art.stealRpmCap);
+            foe.rpm = Math.max(0, foe.rpm - dr);
+            b.rpm = Math.min(b.maxRpm, b.rpm + dr);
+            if (art.stealBurstHeal > 0) b.burstHp = Math.min(b.maxBurstHp, b.burstHp + art.stealBurstHeal);
+          }
+        }
+        b.comboArtCooldown = 3.0;
+        b.spirit = Math.min(100, b.spirit + 10 * b.stats.ultimateChargeRate);
+        b.state = "active";
+        b.stateTimer = art.shieldSec > 0 ? 0.45 : 0.62;
+        b.activeAction = art.shieldSec > 0 ? "guard" : "dash";
+        b.actionApplied = true;
+        dashTriggered = b.id;
+        comboHandled = true;
+        comboTriggered = { owner: b.id, kind: "signature_art", moveName: chosenMove.name, shortEffect: chosenMove.shortEffect, colorHex: activeLayer.emissiveColor };
+      } else if ((input.comboMove === "aerial_intercept" || input.comboMove === "target_lock_finisher") && b.comboArtCooldown <= 0) {
+        if (input.comboMove === "aerial_intercept" && b.targetLockWindowTimer <= 0) {
+          b.targetLockWindowTimer = 0.90;
+          targetLockEvent = { owner: b.id, kind: "window_open" };
+          comboHandled = true;
+        } else {
+          const isSweet = b.targetLockWindowTimer >= 0.28 && b.targetLockWindowTimer <= 0.68;
+          b.targetLockWindowTimer = 0;
+          b.targetLockPerfect = isSweet;
+          targetLockEvent = { owner: b.id, kind: isSweet ? "perfect_hit" : "early_hit" };
+          const a = tuning.aerial;
+          b.vy = Math.max(b.vy, isSweet ? a.perfectVaultVy : a.vaultVy);
+          const ls = isSweet ? a.perfectLockSpeed : a.lockSpeed;
+          b.vx = foeNx * ls;
+          b.vz = foeNz * ls;
+          b.aerialTargetTimer = isSweet ? 0.72 : 0.85;
+          b.aerialLockDive = false;
+          b.comboArtCooldown = 2.6;
+          b.spirit = Math.min(100, b.spirit + (isSweet ? 14 : 10) * b.stats.ultimateChargeRate);
+          b.state = "active";
+          b.stateTimer = 0.68;
+          b.activeAction = "dash";
+          b.actionApplied = true;
+          jumpTriggered = b.id;
+          dashTriggered = b.id;
+          comboHandled = true;
+          comboTriggered = {
+            owner: b.id,
+            kind: isSweet ? "target_lock_finisher" : "aerial_intercept",
+            moveName: isSweet ? `${chosenMove.name} ★ PERFECT` : chosenMove.name,
+            shortEffect: isSweet ? "Gold Sweet-Spot · +22 DMG!" : chosenMove.shortEffect,
+            colorHex: isSweet ? "#facc15" : activeLayer.emissiveColor,
+          };
+        }
+      } else if (
+        input.comboMove === "counter_lock_intercept" &&
+        (b.counterLockWindowTimer > 0 || b.freeCounterTimer > 0) &&
+        b.comboArtCooldown <= 0
+      ) {
+        b.counterLockWindowTimer = 0;
+        b.freeCounterTimer = 0;
+        b.vy = Math.max(b.vy, 11.2);
+        b.vx = foeNx * 18.8;
+        b.vz = foeNz * 18.8;
+        b.aerialTargetTimer = 0.66;
+        b.aerialLockDive = false;
+        b.counterLockActiveTimer = 0.66;
+        b.targetLockPerfect = true;
+        b.shieldBuffTimer = Math.max(b.shieldBuffTimer, 1.0);
+        b.surgeBuffTimer = Math.max(b.surgeBuffTimer, 2.4);
+        b.comboArtCooldown = 2.6;
+        b.spirit = Math.min(100, b.spirit + 14 * b.stats.ultimateChargeRate);
+        b.state = "active";
+        b.stateTimer = 0.60;
+        b.activeAction = "dash";
+        b.actionApplied = true;
+        targetLockEvent = { owner: b.id, kind: "counter_hit" };
+        jumpTriggered = b.id;
+        dashTriggered = b.id;
+        comboHandled = true;
+        comboTriggered = {
+          owner: b.id,
+          kind: "counter_lock_intercept",
+          moveName: "CROSS-COUNTER INTERCEPT",
+          shortEffect: "Parry Counter Strike · High DMG!",
+          colorHex: "#38bdf8",
+        };
+      }
+    }
+
+    // Classic Space Jump (and Airborne Dash -> Meteor Slam!)
+    let didJump = false;
+    if (!comboHandled && input.jump && b.jumpCooldown <= 0 && b.y <= groundY + 0.30 && b.rpm > 180) {
+      b.vy = 10.2 + b.stats.orbitalGrip * 0.85;
+      b.jumpCooldown = 1.25;
+      b.spirit = Math.min(100, b.spirit + 5 * b.stats.ultimateChargeRate);
+      didJump = true;
+      jumpTriggered = b.id;
+    }
+
+    // Airborne Dash slams down into Meteor Dive (ignore initial 0.45s launch drop)!
+    if (
+      !comboHandled &&
+      (input.action === "dash" || input.dash) &&
+      (didJump || (b.y > groundY + 0.40 && (sim.elapsed > 0.45 || b.jumpCooldown > 0))) &&
+      b.spirit >= 15
+    ) {
+      b.spirit = Math.max(0, b.spirit - 15);
+      b.vy = Math.min(-10.5, b.vy - 8.5);
+      b.vx += foeNx * 11.2;
+      b.vz += foeNz * 11.2;
+      b.meteorDiveActive = true;
+      b.state = "active";
+      b.stateTimer = 0.55;
+      b.activeAction = "dash";
+      b.actionApplied = true;
+      dashTriggered = b.id;
+      comboHandled = true;
+    }
+
+    // 2. State machine input request + 0.15s input buffer (Dash / Guard / Feint / Special)
+    const requested = comboHandled ? { action: null, variant: "neutral" as ActionDirectionVariant } : resolveRequestedInput(input, b, foe);
+    if (requested.action && b.state !== "idle") {
       b.bufferedAction = requested.action;
       b.bufferedBackHeld = Boolean(input.backHeld);
       b.bufferedTimer = 0.15;
@@ -781,17 +1114,7 @@ export function stepSimulation(
       }
     }
 
-    // Direction vectors to foe
-    const fdx = foe.x - b.x;
-    const fdz = foe.z - b.z;
-    const fDist = Math.hypot(fdx, fdz) || 1;
-    const foeNx = fdx / fDist;
-    const foeNz = fdz / fDist;
-    const spinSign = b.build.spinDirection === "cw" ? -1 : 1;
-    const foeTx = -foeNz * spinSign;
-    const foeTz = foeNx * spinSign;
-
-    // 2. Advance 5-state machine: idle | windup | active | recover | stunned
+    // 3. Advance 5-state machine: idle | windup | active | recover | stunned
     if (b.state !== "idle") {
       b.stateTimer = Math.max(0, b.stateTimer - dt * rate);
 
@@ -801,7 +1124,7 @@ export function stepSimulation(
         if (b.activeAction === "dash") b.stateTimer = activeCfg.actions.dash.activeSec;
         else if (b.activeAction === "guard") b.stateTimer = activeCfg.actions.guard.activeSec;
         else if (b.activeAction === "feint") b.stateTimer = activeCfg.actions.feint.activeSec;
-        else if (b.activeAction === "special") b.stateTimer = activeCfg.actions.special.activeSec;
+        else b.stateTimer = activeCfg.actions.special.activeSec;
       }
 
       if (b.state === "active") {
@@ -816,6 +1139,7 @@ export function stepSimulation(
             b.vx += foeNx * v.forwardImpulse + foeTx * v.tangentImpulse;
             b.vz += foeNz * v.forwardImpulse + foeTz * v.tangentImpulse;
             if (v.liftVy > 0) b.vy = Math.max(b.vy, v.liftVy);
+            if (v.railOrbit) b.railDashTimer = 0.01;
           } else if (b.activeAction === "guard") {
             const g = activeCfg.actions.guard;
             b.vx *= g.velocityDamp;
@@ -847,33 +1171,24 @@ export function stepSimulation(
           }
         }
 
-        // Ongoing smooth steering during active rail Dash or Perfect-Dodge trigger near foe
         if (b.activeAction === "dodge" && b.invincibleTimer > 0 && !b.perfectDodgeConsumed && !foe.ringOut && !foe.bursted) {
           const relClosing = -((foe.vx - b.vx) * foeNx + (foe.vz - b.vz) * foeNz);
-          const nearIncoming =
-            fDist < 2.2 &&
-            (relClosing > 3.6 || foe.activeAction === "dash" || foe.activeAction === "special");
+          const nearIncoming = fDist < 2.25 && (relClosing > 3.5 || foe.activeAction === "dash" || foe.activeAction === "special");
           if (nearIncoming) {
             b.perfectDodgeConsumed = true;
             b.freeCounterTimer = activeCfg.actions.dodge.counterWindowSec;
-            perfectDodgeEvents.push({
-              owner: b.id,
-              x: b.x,
-              y: b.y,
-              z: b.z,
-              slowMoSec: 0.4,
-            });
+            perfectDodgeEvents.push({ owner: b.id, x: b.x, y: b.y, z: b.z, slowMoSec: 0.4 });
           }
-        } else if (b.activeAction === "dash") {
+        } else if (b.activeAction === "dash" && b.railDashTimer > 0 && !b.ringOut && !b.bursted) {
+          b.railDashTimer += dt;
           const v = getDashVariantConfig(activeCfg.actions.dash, b.actionVariant);
-          if (v.railOrbit && !b.ringOut && !b.bursted) {
-            const steerSpeed = 12.8 * v.speedMult;
-            b.vx += (foeNx * steerSpeed - b.vx) * Math.min(1, 5.5 * dt);
-            b.vz += (foeNz * steerSpeed - b.vz) * Math.min(1, 5.5 * dt);
-          }
+          const steerSpeed = 12.8 * v.speedMult;
+          b.vx += (foeNx * steerSpeed - b.vx) * Math.min(1, 5.5 * dt);
+          b.vz += (foeNz * steerSpeed - b.vz) * Math.min(1, 5.5 * dt);
         }
 
         if (b.stateTimer <= 0) {
+          b.railDashTimer = 0;
           if (b.activeAction === "dodge") {
             b.state = "idle";
             b.activeAction = null;
@@ -892,10 +1207,18 @@ export function stepSimulation(
         b.activeAction = null;
         b.actionVariant = "neutral";
         b.actionApplied = false;
+        b.railDashTimer = 0;
       }
     }
 
-    // Awakened passive auras (config-driven)
+    // Active Meteor Dive downward pull
+    if (b.meteorDiveActive && b.vy < 1.2) {
+      b.vy -= 26 * dt;
+      b.vx += foeNx * 12 * dt;
+      b.vz += foeNz * 12 * dt;
+    }
+
+    // Awakened passive auras
     if (isAwakened && !foe.ringOut && !foe.bursted) {
       if (activeCfg.awakening.sustainRpmPerSec > 0) {
         b.rpm = Math.min(b.maxRpm, b.rpm + activeCfg.awakening.sustainRpmPerSec * dt);
@@ -910,11 +1233,10 @@ export function stepSimulation(
     }
 
     const r = Math.hypot(b.x, b.z);
-    const groundY = getDishHeight(b.x, b.z, sim.stadium);
     const onFloor = b.y <= groundY + 0.14;
     const { movement } = BATTLE_CONFIG;
 
-    // 3. Dish slope gravity
+    // 4. Bowl gravity + Orbital tangential curl
     const normR = Math.min(1.15, r / sim.stadium.dishRadius);
     const slopeStrength =
       (sim.stadium.bowlDepth *
@@ -926,7 +1248,6 @@ export function stepSimulation(
       b.vx += (-b.x / r) * slopeAccel * dt;
       b.vz += (-b.z / r) * slopeAccel * dt;
 
-      // 4. Orbital tangential curl
       const rpmRatio = Math.min(1.1, b.rpm / 3200);
       const tx = (-b.z / r) * spinSign;
       const tz = (b.x / r) * spinSign;
@@ -966,14 +1287,11 @@ export function stepSimulation(
         tx = Math.sin(t) * pR;
         tz = Math.sin(2 * t) * (pR * 0.56);
       }
-      const goalX = b.patternAnchorX + tx;
-      const goalZ = b.patternAnchorZ + tz;
-      const kPull = 9.5;
-      b.vx += (goalX - b.x) * kPull * dt;
-      b.vz += (goalZ - b.z) * kPull * dt;
+      b.vx += (b.patternAnchorX + tx - b.x) * 9.5 * dt;
+      b.vz += (b.patternAnchorZ + tz - b.z) * 9.5 * dt;
     }
 
-    // 5B. Directional momentum steering (arrows add force proportional to traction & mass, never instant snap)
+    // 5B. Momentum steering (arrows add force scaled by mass & grip)
     if (b.state !== "stunned") {
       const inputMag = Math.min(1, Math.hypot(input.moveX, input.moveZ));
       if (inputMag > 0.01 && b.rpm > 120) {
@@ -997,22 +1315,14 @@ export function stepSimulation(
       }
     }
 
-    // Sharp-angle turn line detection for visual VFX events
+    // Sharp-angle turn line detection
     const prevSpd = Math.hypot(b.prevVelX, b.prevVelZ);
     const curSpd = Math.hypot(b.vx, b.vz);
     if (prevSpd > 3.6 && curSpd > 3.6 && b.turnLineCooldown <= 0) {
       const dotH = (b.prevVelX * b.vx + b.prevVelZ * b.vz) / (prevSpd * curSpd);
       if (dotH < 0.78) {
         b.turnLineCooldown = 0.09;
-        turnEvents.push({
-          owner: b.id,
-          x: b.x,
-          y: b.y,
-          z: b.z,
-          vx: b.vx,
-          vz: b.vz,
-          colorHex: activeLayer.emissiveColor,
-        });
+        turnEvents.push({ owner: b.id, x: b.x, y: b.y, z: b.z, vx: b.vx, vz: b.vz, colorHex: activeLayer.emissiveColor });
       }
     }
     b.prevVelX = b.vx;
@@ -1039,7 +1349,7 @@ export function stepSimulation(
       b.vz = (b.vz / speed) * maxLinearSpeed;
     }
 
-    // Integrate kinematics
+    // Kinematics & Meteor Dive Crater Impact!
     b.x += b.vx * dt;
     b.z += b.vz * dt;
     b.vy -= GRAVITY * dt;
@@ -1048,10 +1358,61 @@ export function stepSimulation(
     const newGroundY = getDishHeight(b.x, b.z, sim.stadium);
     if (b.y < newGroundY) {
       b.y = newGroundY;
-      b.vy = b.vy < -2.4 ? -b.vy * 0.22 : 0;
+      b.aerialTargetTimer = 0;
+      b.aerialLockDive = false;
+      if (b.meteorDiveActive) {
+        b.meteorDiveActive = false;
+        meteorImpacts.push({ x: b.x, y: newGroundY + 0.08, z: b.z, owner: b.id, colorHex: activeLayer.emissiveColor });
+        if (!foe.ringOut && !foe.bursted) {
+          const mCfg = activeCfg.moveTuning.meteor;
+          const mx = foe.x - b.x;
+          const mz = foe.z - b.z;
+          const mDist = Math.hypot(mx, mz);
+          if (mDist < mCfg.craterRadius) {
+            const mNx = mDist > 0.01 ? mx / mDist : 1;
+            const mNz = mDist > 0.01 ? mz / mDist : 0;
+            const falloff = 1 - (mDist / mCfg.craterRadius) * 0.45;
+            if (mCfg.pullInward > 0) {
+              foe.vx -= mNx * mCfg.pullInward * falloff;
+              foe.vz -= mNz * mCfg.pullInward * falloff;
+            } else {
+              foe.vx += mNx * mCfg.craterKnockback * falloff;
+              foe.vz += mNz * mCfg.craterKnockback * falloff;
+            }
+            foe.vy = Math.max(foe.vy, 5.2 * falloff);
+            foe.lastHitAge = 0;
+            if (!options?.unlimitedPractice) {
+              const mDmg = mCfg.craterBurstDmg * falloff;
+              foe.burstHp = Math.max(0, foe.burstHp - mDmg);
+              foe.rpm = Math.max(0, foe.rpm - mCfg.craterRpmDmg * falloff);
+              if (mCfg.rpmSteal > 0) {
+                const stolen = Math.min(foe.rpm, mCfg.rpmSteal * falloff);
+                foe.rpm = Math.max(0, foe.rpm - stolen);
+                b.rpm = Math.min(b.maxRpm, b.rpm + stolen);
+              }
+              if (foe.burstHp <= 0) {
+                foe.bursted = true;
+                foe.vy = 5.4;
+              }
+            }
+          }
+        }
+        sim.hitStopTimer = Math.max(sim.hitStopTimer, 0.042);
+        b.vy = 0;
+      } else if (b.vy < -2.4) {
+        const landR = Math.hypot(b.x, b.z);
+        if (landR > 0.15) {
+          const slopeKick = (sim.stadium.bowlDepth / sim.stadium.dishRadius) * Math.abs(b.vy) * 0.32;
+          b.vx += (-b.x / landR) * slopeKick;
+          b.vz += (-b.z / landR) * slopeKick;
+        }
+        b.vy = -b.vy * 0.22;
+      } else {
+        b.vy = 0;
+      }
     }
 
-    // Inner Fortress Pillars
+    // Fortress Pillars
     for (let p = 0; p < pillars.length; p++) {
       const pil = pillars[p];
       const pilBaseY = getDishHeight(pil.x, pil.z, sim.stadium);
@@ -1101,7 +1462,7 @@ export function stepSimulation(
         b.x = nx * (rimLimit - 0.03);
         b.z = nz * (rimLimit - 0.03);
         if (radialOutSpeed > 0) {
-          const wallResist = isAwakened && activeCfg.awakening.wallZeroDrain;
+          const wallResist = (isAwakened && activeCfg.awakening.wallZeroDrain) || b.shieldBuffTimer > 0;
           const wallRestitution =
             wallResist && activeCfg.awakening.wallRestitution !== null
               ? activeCfg.awakening.wallRestitution
@@ -1120,7 +1481,7 @@ export function stepSimulation(
       }
     }
 
-    // 8. RPM spin decay (paused in Practice / Awakening cinematic; Spirit builds strictly on clashes!)
+    // 8. RPM spin decay (Spirit builds via Clashes & Combo Arts)
     if (!options?.unlimitedPractice && !options?.pauseRpmDrain) {
       const lowSpinPenalty = b.rpm < 280 ? 1.42 : b.rpm < 850 ? 1.12 : 1.0;
       const clampDecayMult = Math.min(1.18, Math.max(0.56, b.stats.spinDecayMultiplier));
@@ -1135,10 +1496,7 @@ export function stepSimulation(
 
     // Visual spin integration
     const visualSpinRatio = Math.min(1.15, b.rpm / 3800);
-    const radPerSec =
-      b.rpm > BATTLE_CONFIG.spinFinish.spinOutRpmThreshold
-        ? 5.5 + visualSpinRatio * 24.5
-        : 0;
+    const radPerSec = b.rpm > BATTLE_CONFIG.spinFinish.spinOutRpmThreshold ? 5.5 + visualSpinRatio * 24.5 : 0;
     b.spinAngle += spinSign * radPerSec * dt;
 
     updateTilt(b, dt);
@@ -1154,7 +1512,7 @@ export function stepSimulation(
   updateBladeMotion(sim.p1, sim.p2, p1Input);
   updateBladeMotion(sim.p2, sim.p1, p2Input);
 
-  // 9. Blade-to-Blade Collision Resolution (clash.mjs + Dash > Feint > Guard > Dash)
+  // 9. Blade-to-Blade Collision Resolution
   const b1 = sim.p1;
   const b2 = sim.p2;
   if (!b1.ringOut && !b2.ringOut && !b1.bursted && !b2.bursted && Math.abs(b2.y - b1.y) < 1.25) {
@@ -1165,15 +1523,57 @@ export function stepSimulation(
     b2.tiltZ = -b2.tilt * Math.cos(b2.tiltDir);
 
     if (hitSpeed > 0) {
+      b1.railDashTimer = 0;
+      b2.railDashTimer = 0;
       const cx = (b1.x + b2.x) * 0.5;
       const cy = (b1.y + b2.y) * 0.5 + 0.15;
       const cz = (b1.z + b2.z) * 0.5;
 
       const p1Cfg = getBladeCombatConfig(b1.build.layerId);
       const p2Cfg = getBladeCombatConfig(b2.build.layerId);
+      const p1Layer = getLayerById(b1.build.layerId);
+      const p2Layer = getLayerById(b2.build.layerId);
       const p1Awk = b1.specialBuffTimer > 0;
       const p2Awk = b2.specialBuffTimer > 0;
       const sameSpin = b1.build.spinDirection === b2.build.spinDirection;
+
+      // Direct hit while Meteor Dive, Aerial Lock, or Counter Lock is active triggers Core Slam!
+      if (b1.meteorDiveActive || b1.aerialTargetTimer > 0 || b1.counterLockActiveTimer > 0) {
+        const isPerfect = b1.targetLockPerfect;
+        const isTargetLock = b1.aerialTargetTimer > 0 || b1.counterLockActiveTimer > 0;
+        b1.meteorDiveActive = false;
+        b1.aerialTargetTimer = 0;
+        b1.aerialLockDive = false;
+        b1.counterLockActiveTimer = 0;
+        b1.targetLockPerfect = false;
+        meteorImpacts.push({ x: cx, y: cy, z: cz, owner: "p1", colorHex: isPerfect ? "#facc15" : p1Layer.emissiveColor });
+        b2.vy = Math.max(b2.vy, isPerfect ? 5.6 : isTargetLock ? 4.8 : 4.2);
+        if (!options?.unlimitedPractice && !options?.pauseRpmDrain && b2.invincibleTimer <= 0) {
+          b2.burstHp = Math.max(0, b2.burstHp - (isPerfect ? 22 : isTargetLock ? 15 : 12));
+          b2.rpm = Math.max(0, b2.rpm - (isPerfect ? 190 : isTargetLock ? 130 : 100));
+          if (isTargetLock && p1Cfg.passive.targetLockStealRpm > 0) {
+            applyCappedSpecialRpmDrain(b1, b2, p1Cfg.passive.targetLockStealRpm);
+          }
+        }
+      }
+      if (b2.meteorDiveActive || b2.aerialTargetTimer > 0 || b2.counterLockActiveTimer > 0) {
+        const isPerfect2 = b2.targetLockPerfect;
+        const isTargetLock2 = b2.aerialTargetTimer > 0 || b2.counterLockActiveTimer > 0;
+        b2.meteorDiveActive = false;
+        b2.aerialTargetTimer = 0;
+        b2.aerialLockDive = false;
+        b2.counterLockActiveTimer = 0;
+        b2.targetLockPerfect = false;
+        meteorImpacts.push({ x: cx, y: cy, z: cz, owner: "p2", colorHex: isPerfect2 ? "#facc15" : p2Layer.emissiveColor });
+        b1.vy = Math.max(b1.vy, isPerfect2 ? 5.6 : isTargetLock2 ? 4.8 : 4.2);
+        if (!options?.unlimitedPractice && !options?.pauseRpmDrain && b1.invincibleTimer <= 0) {
+          b1.burstHp = Math.max(0, b1.burstHp - (isPerfect2 ? 22 : isTargetLock2 ? 15 : 12));
+          b1.rpm = Math.max(0, b1.rpm - (isPerfect2 ? 190 : isTargetLock2 ? 130 : 100));
+          if (isTargetLock2 && p2Cfg.passive.targetLockStealRpm > 0) {
+            applyCappedSpecialRpmDrain(b2, b1, p2Cfg.passive.targetLockStealRpm);
+          }
+        }
+      }
 
       const p1Invincible = b1.invincibleTimer > 0;
       const p2Invincible = b2.invincibleTimer > 0;
@@ -1192,17 +1592,22 @@ export function stepSimulation(
       const p2Act = b2.state === "active" ? b2.activeAction : null;
       const isDashClash = p1Act === "dash" || p2Act === "dash" || p1Act === "special" || p2Act === "special";
 
-      // One Spirit meter: gains ONLY on real clashes!
-      const spiritGain = 14 + Math.min(12, hitSpeed * 1.15);
+      // One unified Spirit meter: gains on real clashes!
+      const spiritGain = 16 + Math.min(12, hitSpeed * 1.15);
       b1.spirit = Math.min(100, b1.spirit + spiritGain * b1.stats.ultimateChargeRate);
       b2.spirit = Math.min(100, b2.spirit + spiritGain * b2.stats.ultimateChargeRate);
 
-      let p1DmgTakenScale = p1Invincible ? 0.0 : 1.0;
-      let p2DmgTakenScale = p2Invincible ? 0.0 : 1.0;
-      let p1DmgDealtScale = b1.freeCounterTimer > 0 && p1Act === "dash" ? p1Cfg.actions.dodge.counterDmgMult : 1.0;
-      let p2DmgDealtScale = b2.freeCounterTimer > 0 && p2Act === "dash" ? p2Cfg.actions.dodge.counterDmgMult : 1.0;
+      let p1DmgTakenScale = p1Invincible ? 0.0 : b1.shieldBuffTimer > 0 ? p1Cfg.passive.shieldMitigation : 1.0;
+      let p2DmgTakenScale = p2Invincible ? 0.0 : b2.shieldBuffTimer > 0 ? p2Cfg.passive.shieldMitigation : 1.0;
+      let p1DmgDealtScale =
+        (b1.surgeBuffTimer > 0 ? p1Cfg.moveTuning.zigzag.dmgBoostMult : 1.0) *
+        (b1.freeCounterTimer > 0 && p1Act === "dash" ? p1Cfg.actions.dodge.counterDmgMult : 1.0);
+      let p2DmgDealtScale =
+        (b2.surgeBuffTimer > 0 ? p2Cfg.moveTuning.zigzag.dmgBoostMult : 1.0) *
+        (b2.freeCounterTimer > 0 && p2Act === "dash" ? p2Cfg.actions.dodge.counterDmgMult : 1.0);
       if (p1Act === "dash" && b1.freeCounterTimer > 0) b1.freeCounterTimer = 0;
       if (p2Act === "dash" && b2.freeCounterTimer > 0) b2.freeCounterTimer = 0;
+
       let reflectTo1Ratio = 0;
       let reflectTo2Ratio = 0;
 
@@ -1212,7 +1617,7 @@ export function stepSimulation(
       const cNx = cdx / cLen;
       const cNz = cdz / cLen;
 
-      // Apply Triangle Priority: Guard > Dash, Feint > Guard, Dash > Feint
+      // Triangle Priority: Guard > Dash, Feint > Guard, Dash > Feint
       if (p1Act === "guard" && p2Act === "dash") {
         p1DmgTakenScale *= 1 - p1Cfg.actions.guard.dmgReduction;
         reflectTo2Ratio += p1Cfg.actions.guard.counterReflectRatio;
@@ -1258,7 +1663,6 @@ export function stepSimulation(
         b1.activeAction = null;
         triangleCounters.push({ winner: "p2", loser: "p1", outcome: "DASH_CAUGHT_FEINT", x: cx, y: cy, z: cz });
       } else {
-        // Non-triangle passive guard / dash multiplier
         if (p1Act === "guard") {
           p1DmgTakenScale *= 1 - p1Cfg.actions.guard.dmgReduction * 0.65;
         } else if (p1Act === "dash") {
@@ -1321,6 +1725,8 @@ export function stepSimulation(
         let burstLoss2 = dmgToB2 * 0.14;
         if (reflectTo2Ratio > 0) burstLoss2 += burstLoss1 * reflectTo2Ratio;
         if (reflectTo1Ratio > 0) burstLoss1 += burstLoss2 * reflectTo1Ratio;
+        if (p1Cfg.passive.shieldCounterReflect && (b1.shieldBuffTimer > 0 || p1Awk)) burstLoss2 += burstLoss1 * 0.30;
+        if (p2Cfg.passive.shieldCounterReflect && (b2.shieldBuffTimer > 0 || p2Awk)) burstLoss1 += burstLoss2 * 0.30;
 
         b1.burstHp = Math.max(0, b1.burstHp - burstLoss1);
         b2.burstHp = Math.max(0, b2.burstHp - burstLoss2);
@@ -1339,19 +1745,11 @@ export function stepSimulation(
           }
         }
 
-        const applyClashSteal = (
-          thief: BladeState,
-          victim: BladeState,
-          thiefAwk: boolean,
-          cfg: BladeCombatConfig
-        ) => {
+        const applyClashSteal = (thief: BladeState, victim: BladeState, thiefAwk: boolean, cfg: BladeCombatConfig) => {
           if (thiefAwk && cfg.awakening.auraStealClashRpm > 0) {
             applyCappedSpecialRpmDrain(thief, victim, cfg.awakening.auraStealClashRpm);
             if (cfg.awakening.auraStealClashBurstRatio > 0) {
-              thief.burstHp = Math.min(
-                thief.maxBurstHp,
-                thief.burstHp + thief.maxBurstHp * cfg.awakening.auraStealClashBurstRatio
-              );
+              thief.burstHp = Math.min(thief.maxBurstHp, thief.burstHp + thief.maxBurstHp * cfg.awakening.auraStealClashBurstRatio);
             }
           } else if (!sameSpin && cfg.passive.baseContactStealRpm > 0) {
             const steal = Math.min(victim.rpm, cfg.passive.baseContactStealRpm);
@@ -1362,22 +1760,25 @@ export function stepSimulation(
         applyClashSteal(b1, b2, p1Awk, p1Cfg);
         applyClashSteal(b2, b1, p2Awk, p2Cfg);
 
-        if (b1.burstHp <= 0) {
-          b1.bursted = true;
-          b1.vy = 5.4;
-          isBurst = true;
-        }
-        if (b2.burstHp <= 0) {
-          b2.bursted = true;
-          b2.vy = 5.4;
-          isBurst = true;
-        }
+        if (b1.burstHp <= 0) { b1.bursted = true; b1.vy = 5.4; isBurst = true; }
+        if (b2.burstHp <= 0) { b2.bursted = true; b2.vy = 5.4; isBurst = true; }
       }
 
       const impactForceNorm = Math.min(1.5, impactEnergy / 10);
       const isHeavyHit = impactForceNorm >= BATTLE_CONFIG.heavyHit.impactForceThreshold || hitSpeed >= 5.2;
-      const isStrongClash =
-        !isBurst && (impactForceNorm >= BATTLE_CONFIG.clashCinematic.strongImpactThreshold || hitSpeed >= 6.8);
+      const isStrongClash = !isBurst && (impactForceNorm >= BATTLE_CONFIG.clashCinematic.strongImpactThreshold || hitSpeed >= 6.8);
+
+      // Classic 0.8s Counter Ring window opens on heavy incoming hits (with 3.0s cooldown)
+      if ((isHeavyHit || (isDashClash && hitSpeed >= 3.8)) && !isBurst) {
+        if (b1.counterCooldownTimer <= 0 && b1.counterLockWindowTimer <= 0 && b1.comboArtCooldown <= 0 && dmgToB1 >= dmgToB2 * 0.85) {
+          b1.counterLockWindowTimer = BATTLE_CONFIG.gameplay.counterWindowSec;
+          b1.counterCooldownTimer = 3.0;
+        }
+        if (b2.counterCooldownTimer <= 0 && b2.counterLockWindowTimer <= 0 && b2.comboArtCooldown <= 0 && dmgToB2 >= dmgToB1 * 0.85) {
+          b2.counterLockWindowTimer = BATTLE_CONFIG.gameplay.counterWindowSec;
+          b2.counterCooldownTimer = 3.0;
+        }
+      }
 
       const awkClashHitStop = Math.max(
         p1Awk ? p1Cfg.awakening.clashHitStopSec : 0,
@@ -1475,6 +1876,9 @@ export function stepSimulation(
     specialTriggered,
     specialsTriggered,
     dashTriggered,
+    jumpTriggered,
     comboTriggered,
+    meteorImpacts,
+    targetLockEvent,
   };
 }

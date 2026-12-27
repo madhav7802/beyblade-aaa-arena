@@ -758,6 +758,10 @@ export function getUpgradeCost(currentLevel: number): number {
 
 export { getBladeCombatConfig };
 
+export function getBladeMoveTuning(layerId: string) {
+  return getBladeCombatConfig(layerId).moveTuning;
+}
+
 export function getBladeMoveSet(layerId: string): BladeComboMove[] {
   return getBladeCombatConfig(layerId).moves;
 }

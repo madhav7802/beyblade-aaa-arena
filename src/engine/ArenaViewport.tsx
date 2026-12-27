@@ -135,6 +135,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
   const p1SpecialBtnRef = useRef<HTMLButtonElement | null>(null);
   const p2SpecialBtnRef = useRef<HTMLButtonElement | null>(null);
   const p1DashBtnRef = useRef<HTMLButtonElement | null>(null);
+  const p1LockBtnRef = useRef<HTMLButtonElement | null>(null);
+  const p1CounterBtnRef = useRef<HTMLButtonElement | null>(null);
   const p1BuffBadgeRef = useRef<HTMLDivElement | null>(null);
   const containerSizeRef = useRef({ w: 960, h: 540 });
   const p1PortraitRef = useRef<string | null>(null);
@@ -423,26 +425,63 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     }
   };
 
+  const triggerManualJump = (who: "p1" | "p2") => {
+    if (phaseRef.current !== "battling") return;
+    if (who === "p1") pendingActionsRef.current.p1Jump = true;
+    else pendingActionsRef.current.p2Jump = true;
+  };
+
+  const triggerManualDodge = () => {
+    const sim = simRef.current;
+    if (!sim || phaseRef.current !== "battling") return;
+    const vx = sim.p1.vx;
+    const vz = sim.p1.vz;
+    const spd = Math.hypot(vx, vz);
+    if (spd > 0.25) {
+      pendingActionsRef.current.p1DodgeDir = { x: vx / spd, z: vz / spd };
+    } else {
+      const fdx = sim.p2.x - sim.p1.x;
+      const fdz = sim.p2.z - sim.p1.z;
+      const fDist = Math.hypot(fdx, fdz) || 1;
+      pendingActionsRef.current.p1DodgeDir = { x: -fdz / fDist, z: fdx / fDist };
+    }
+  };
+
+  const triggerManualCombo = (who: "p1" | "p2", kind: ComboMoveKind) => {
+    if (phaseRef.current !== "battling") return;
+    if (who === "p1") pendingActionsRef.current.p1ComboMove = kind;
+    else pendingActionsRef.current.p2ComboMove = kind;
+  };
+
   const triggerManualMoveCard = (who: "p1" | "p2", kind: ComboMoveKind) => {
     if (phaseRef.current !== "battling") return;
     if (kind === "special") triggerManualSpecial(who);
     else if (kind === "guard") triggerManualGuard(who, false);
     else if (kind === "feint") triggerManualGuard(who, true);
-    else triggerManualDash(who);
+    else if (kind === "dash") triggerManualDash(who);
+    else triggerManualCombo(who, kind);
   };
 
   const pendingActionsRef = useRef<{
     p1Action: TopActionType | null;
     p1BackHeld: boolean;
     p1DodgeDir: { x: number; z: number } | null;
+    p1Jump: boolean;
+    p1ComboMove: ComboMoveKind | null;
     p2Action: TopActionType | null;
     p2BackHeld: boolean;
+    p2Jump: boolean;
+    p2ComboMove: ComboMoveKind | null;
   }>({
     p1Action: null,
     p1BackHeld: false,
     p1DodgeDir: null,
+    p1Jump: false,
+    p1ComboMove: null,
     p2Action: null,
     p2BackHeld: false,
+    p2Jump: false,
+    p2ComboMove: null,
   });
 
   // Main WebGL Three.js Scene + 120Hz Physics Loop
@@ -602,6 +641,101 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     // Drop-in Battle VFX overlay (impact spikes/rings, slow-motion aware & pauses during hit-stop)
     const vfx = createBattleVFX(scene);
     const vfxContactVec = new THREE.Vector3();
+
+    // Aerial Target-Lock Reticle & Gold Sweet-Spot Timing Ring around Rival
+    const targetLockGroup = new THREE.Group();
+    const lockReticleMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uProgress: { value: 0.5 },
+        uSweetSpot: { value: 0 },
+        uLocked: { value: 0 },
+      },
+      transparent: true,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform float uProgress;
+        uniform float uSweetSpot;
+        uniform float uLocked;
+        varying vec2 vUv;
+        void main() {
+          vec2 p = (vUv - 0.5) * 2.0;
+          float r = length(p);
+          float ang = atan(p.y, p.x);
+          float shrinkR = mix(0.46, 0.94, clamp(uProgress, 0.0, 1.0));
+          float outerRing = exp(-pow((r - shrinkR) / 0.028, 2.0));
+          float coreRing = exp(-pow((r - 0.46) / 0.024, 2.0)) * 0.9;
+          float ticks = exp(-pow((r - 0.62) / 0.14, 2.0)) * pow(max(0.0, cos(ang * 4.0 + uTime * 3.5)), 18.0);
+          vec3 cyan = vec3(0.22, 0.74, 0.97);
+          vec3 gold = vec3(0.98, 0.80, 0.12);
+          vec3 red = vec3(0.96, 0.25, 0.37);
+          vec3 col = mix(cyan, gold, clamp(uSweetSpot + uLocked * 0.5, 0.0, 1.0));
+          col = mix(col, red, ticks * 0.45);
+          float alpha = (outerRing + coreRing + ticks * 0.7) * smoothstep(1.0, 0.90, r) * 0.78;
+          gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.82));
+        }
+      `,
+    });
+    const lockReticlePlane = new THREE.Mesh(new THREE.PlaneGeometry(2.65, 2.65), lockReticleMat);
+    lockReticlePlane.rotation.x = -Math.PI / 2;
+    const lockBeamMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(0x38bdf8) },
+        uIntensity: { value: 0.25 },
+      },
+      transparent: true,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        uniform float uIntensity;
+        varying vec2 vUv;
+        void main() {
+          float vFade = smoothstep(0.0, 0.22, vUv.y) * smoothstep(1.0, 0.25, vUv.y);
+          gl_FragColor = vec4(uColor, vFade * uIntensity * 0.26);
+        }
+      `,
+    });
+    const lockBeam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.05, 0.22, 4.4, 16, 1, true),
+      lockBeamMat
+    );
+    lockBeam.position.y = 2.2;
+    targetLockGroup.add(lockReticlePlane, lockBeam);
+    targetLockGroup.visible = false;
+    scene.add(targetLockGroup);
+
+    // 0.8s Counter Window Shrinking Ring Cue around Player 1's top
+    const counterRingGeo = new THREE.RingGeometry(0.68, 0.86, 48);
+    counterRingGeo.rotateX(-Math.PI / 2);
+    const counterRingMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.86,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const counterRingMesh = new THREE.Mesh(counterRingGeo, counterRingMat);
+    counterRingMesh.visible = false;
+    scene.add(counterRingMesh);
 
     // Volumetric 3D Tapered Ribbon Energy Trails (Zero-allocation vertex buffer updates)
     const TRAIL_SEGMENTS = 26;
@@ -1095,6 +1229,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       clashCine = null;
       awakenSeq = null;
       awakenQueue.length = 0;
+      targetLockGroup.visible = false;
+      counterRingMesh.visible = false;
       setSpinFinishBanner(null);
       fpsFrames = 0;
       fpsAccum = 0;
@@ -1270,10 +1406,69 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       }
     };
 
-    // Clean 3-action + double-tap Dodge keyboard tracking
+    const spawnMeteorExplosion = (x: number, y: number, z: number, colorHexStr: string) => {
+      const hex = parseInt(colorHexStr.replace("#", ""), 16) || 0xf97316;
+      clashPulse = Math.min(1.0, clashPulse + 0.75);
+      shakeIntensity = Math.max(shakeIntensity, reducedFlashRef.current ? 0.05 : 0.16);
+
+      const sc = allocSlot(scorchPool);
+      sc.active = true;
+      sc.mesh.visible = true;
+      sc.mesh.position.set(x, y, z);
+      sc.mesh.rotation.set(0, Math.random() * Math.PI * 2, 0);
+      sc.mesh.scale.setScalar(1.65);
+      (sc.mesh.material as THREE.MeshBasicMaterial).color.setHex(hex);
+      sc.vx = 0;
+      sc.vy = 0;
+      sc.vz = 0;
+      sc.life = 0;
+      sc.maxLife = 3.2;
+      sc.growRate = 0.2;
+      sc.baseOpacity = 0.45;
+
+      const wv = allocSlot(wavePool);
+      wv.active = true;
+      wv.mesh.visible = true;
+      wv.mesh.position.set(x, y + 0.08, z);
+      wv.mesh.scale.setScalar(1.0);
+      (wv.mesh.material as THREE.MeshBasicMaterial).color.setHex(hex);
+      wv.vx = 0;
+      wv.vy = 0;
+      wv.vz = 0;
+      wv.life = 0;
+      wv.maxLife = 0.42;
+      wv.growRate = 12;
+      wv.baseOpacity = 0.72;
+
+      for (let i = 0; i < 12; i++) {
+        const sp = allocSlot(sparkPool);
+        sp.active = true;
+        sp.mesh.visible = true;
+        const ang = (i / 12) * Math.PI * 2;
+        const spd = 7.5 + (i % 3) * 2.2;
+        sp.mesh.position.set(x, y + 0.16, z);
+        sp.mesh.rotation.set(0, -ang, 0);
+        sp.mesh.scale.setScalar(0.95);
+        (sp.mesh.material as THREE.MeshBasicMaterial).color.setHex(i % 2 === 0 ? hex : 0xfacc15);
+        sp.vx = Math.cos(ang) * spd;
+        sp.vy = 3.2 + (i % 4) * 0.9;
+        sp.vz = Math.sin(ang) * spd;
+        sp.life = 0;
+        sp.maxLife = 0.36;
+        sp.growRate = 0;
+        sp.baseOpacity = 0.78;
+      }
+    };
+
+    // Unified Hybrid Controls: Triangle (Dash/Guard/Feint) + X+Arrow 360° Dodge + Classic Jump & Blade Arts
     const keys = new Set<string>();
     let lastArrowTapCode = "";
     let lastArrowTapMs = 0;
+    let lastHorizTapCode = "";
+    let lastHorizTapMs = 0;
+    let lastVertTapCode = "";
+    let lastVertTapMs = 0;
+    let lastSpaceJumpMs = 0;
 
     const getTapAxes = (code: string, allowWasd: boolean): [number, number] | null => {
       if (code === "ArrowLeft" || (allowWasd && code === "KeyA")) return [-1, 0];
@@ -1281,6 +1476,16 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       if (code === "ArrowUp" || (allowWasd && code === "KeyW")) return [0, -1];
       if (code === "ArrowDown" || (allowWasd && code === "KeyS")) return [0, 1];
       return null;
+    };
+
+    const getHeldMoveAxes = (allowWasd: boolean): [number, number] => {
+      const mx =
+        (keys.has("ArrowRight") || (allowWasd && keys.has("KeyD")) ? 1 : 0) -
+        (keys.has("ArrowLeft") || (allowWasd && keys.has("KeyA")) ? 1 : 0);
+      const mz =
+        (keys.has("ArrowDown") || (allowWasd && keys.has("KeyS")) ? 1 : 0) -
+        (keys.has("ArrowUp") || (allowWasd && keys.has("KeyW")) ? 1 : 0);
+      return [mx, mz];
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1304,9 +1509,10 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           skipAwakeningRef.current?.();
           return;
         }
+
+        const nowMs = performance.now();
         const tapAxes = getTapAxes(e.code, allowWasd);
         if (tapAxes) {
-          const nowMs = performance.now();
           if (lastArrowTapCode === e.code && nowMs - lastArrowTapMs <= 270) {
             const [wx, wz] = toCameraWorldMove(tapAxes[0], tapAxes[1]);
             pendingActionsRef.current.p1DodgeDir = { x: wx, z: wz };
@@ -1316,12 +1522,75 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             lastArrowTapCode = e.code;
             lastArrowTapMs = nowMs;
           }
+          // Track opposite directional taps for sequential classic combos (←→+Z / ↓↑+Z)
+          if (e.code === "ArrowLeft" || e.code === "ArrowRight" || (allowWasd && (e.code === "KeyA" || e.code === "KeyD"))) {
+            if (lastHorizTapCode && lastHorizTapCode !== e.code && nowMs - lastHorizTapMs < 480) {
+              lastHorizTapMs = nowMs;
+            } else {
+              lastHorizTapCode = e.code;
+              lastHorizTapMs = nowMs;
+            }
+          }
+          if (e.code === "ArrowUp" || e.code === "ArrowDown" || (allowWasd && (e.code === "KeyW" || e.code === "KeyS"))) {
+            if (lastVertTapCode && lastVertTapCode !== e.code && nowMs - lastVertTapMs < 480) {
+              lastVertTapMs = nowMs;
+            } else {
+              lastVertTapCode = e.code;
+              lastVertTapMs = nowMs;
+            }
+          }
         }
+
+        const sim = simRef.current;
         if (e.code === "KeyX") {
-          pendingActionsRef.current.p1Action = "dash";
-        } else if (e.code === "Space" || e.code === "KeyQ") {
+          const [hx, hz] = getHeldMoveAxes(allowWasd);
+          if (hx !== 0 || hz !== 0) {
+            // X + held Arrow/WASD -> Reliable 360° Dodge in exact held direction!
+            const [wx, wz] = toCameraWorldMove(hx, hz);
+            pendingActionsRef.current.p1DodgeDir = { x: wx, z: wz };
+          } else if (sim && sim.p1.targetLockWindowTimer > 0) {
+            pendingActionsRef.current.p1ComboMove = "target_lock_finisher";
+          } else {
+            pendingActionsRef.current.p1Action = "dash";
+          }
+        } else if (e.code === "KeyZ" || (allowWasd && e.code === "KeyF")) {
+          // Z -> Primary Strike Dash, Gold Target-Lock Finisher, Meteor Slam in air, or Zig-Zag/Signature via arrow rhythm
+          if (sim && sim.p1.targetLockWindowTimer > 0) {
+            pendingActionsRef.current.p1ComboMove = "target_lock_finisher";
+          } else if (
+            sim &&
+            (keys.has("Space") ||
+              nowMs - lastSpaceJumpMs < 480 ||
+              sim.p1.y > getDishHeight(sim.p1.x, sim.p1.z, sim.stadium) + 0.35)
+          ) {
+            pendingActionsRef.current.p1ComboMove = "meteor_strike";
+          } else if (lastHorizTapMs && nowMs - lastHorizTapMs < 360 && sim && sim.p1.comboArtCooldown <= 0 && !keys.has("ArrowUp")) {
+            pendingActionsRef.current.p1ComboMove = "zigzag_blitz";
+          } else if (lastVertTapMs && nowMs - lastVertTapMs < 360 && sim && sim.p1.comboArtCooldown <= 0) {
+            pendingActionsRef.current.p1ComboMove = "signature_art";
+          } else {
+            pendingActionsRef.current.p1Action = "dash";
+          }
+        } else if (e.code === "KeyC" || e.code === "ShiftLeft" || e.code === "ShiftRight") {
           pendingActionsRef.current.p1Action = "guard";
           pendingActionsRef.current.p1BackHeld = keys.has("ArrowDown") || (allowWasd && keys.has("KeyS"));
+        } else if (e.code === "Space") {
+          lastSpaceJumpMs = nowMs;
+          pendingActionsRef.current.p1Jump = true;
+        } else if (e.code === "Digit1" || e.code === "KeyV") {
+          pendingActionsRef.current.p1ComboMove = "zigzag_blitz";
+        } else if (e.code === "Digit2" || e.code === "KeyB") {
+          pendingActionsRef.current.p1ComboMove = "signature_art";
+        } else if (e.code === "Digit3" || e.code === "KeyT") {
+          pendingActionsRef.current.p1ComboMove =
+            sim && sim.p1.targetLockWindowTimer > 0 ? "target_lock_finisher" : "aerial_intercept";
+        } else if (e.code === "KeyQ") {
+          if (sim && (sim.p1.counterLockWindowTimer > 0 || sim.p1.freeCounterTimer > 0)) {
+            pendingActionsRef.current.p1ComboMove = "counter_lock_intercept";
+          } else {
+            pendingActionsRef.current.p1Action = "guard";
+            pendingActionsRef.current.p1BackHeld = false;
+          }
         } else if (e.code === "KeyE") {
           pendingActionsRef.current.p1Action = "special";
         }
@@ -1333,6 +1602,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           pendingActionsRef.current.p2Action = "guard";
           pendingActionsRef.current.p2BackHeld = keys.has("KeyS");
         }
+        if (e.code === "KeyT") pendingActionsRef.current.p2Jump = true;
         if (e.code === "KeyR") pendingActionsRef.current.p2Action = "special";
       }
     };
@@ -1778,9 +2048,11 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             ? "special"
             : pendingActionsRef.current.p1Action === "guard" ||
               pendingActionsRef.current.p1Action === "feint" ||
-              keys.has("Space")
+              keys.has("KeyC") ||
+              keys.has("ShiftLeft") ||
+              keys.has("ShiftRight")
             ? "guard"
-            : pendingActionsRef.current.p1Action === "dash" || keys.has("KeyX")
+            : pendingActionsRef.current.p1Action === "dash" || keys.has("KeyZ")
             ? "dash"
             : null;
         const p1Input: ControlInput = {
@@ -1792,16 +2064,12 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             pendingActionsRef.current.p1Action === "feint" ||
             moveDown,
           dodgeDir: pendingActionsRef.current.p1DodgeDir,
+          jump: pendingActionsRef.current.p1Jump || keys.has("Space"),
+          comboMove: pendingActionsRef.current.p1ComboMove,
           sharpControl: true,
         };
-        const willStepPhysics = !sim.finished && sim.hitStopTimer <= rawDt;
-        if (willStepPhysics) {
-          pendingActionsRef.current.p1Action = null;
-          pendingActionsRef.current.p1BackHeld = false;
-          pendingActionsRef.current.p1DodgeDir = null;
-        }
 
-        if (p1Input.action || p1Input.moveX !== 0 || p1Input.moveZ !== 0) {
+        if (p1Input.action || p1Input.dodgeDir || p1Input.jump || p1Input.comboMove || p1Input.moveX !== 0 || p1Input.moveZ !== 0) {
           onLocalInputRef.current?.(p1Input);
         }
 
@@ -1830,15 +2098,16 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               pendingActionsRef.current.p2BackHeld ||
               pendingActionsRef.current.p2Action === "feint" ||
               keys.has("KeyS"),
+            jump: pendingActionsRef.current.p2Jump,
+            comboMove: pendingActionsRef.current.p2ComboMove,
             sharpControl: true,
           };
-          pendingActionsRef.current.p2Action = null;
-          pendingActionsRef.current.p2BackHeld = false;
         } else if (p2ModeRef.current === "online_remote" && remoteInputRef) {
           p2Input = { ...remoteInputRef.current };
           remoteInputRef.current.action = null;
           remoteInputRef.current.dash = false;
           remoteInputRef.current.jump = false;
+          remoteInputRef.current.comboMove = null;
           remoteInputRef.current.special = false;
         } else {
           p2Input = computeAiInput(
@@ -1860,13 +2129,28 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             const stepOut = stepSimulation(
               sim,
               CLASH_CFG.step,
-              stepsRun === 0 ? p1Input : { ...p1Input, action: null, backHeld: false, dodgeDir: null },
-              stepsRun === 0 ? p2Input : { ...p2Input, action: null, backHeld: false, dodgeDir: null },
+              stepsRun === 0
+                ? p1Input
+                : { ...p1Input, action: null, backHeld: false, dodgeDir: null, jump: false, comboMove: null },
+              stepsRun === 0
+                ? p2Input
+                : { ...p2Input, action: null, backHeld: false, dodgeDir: null, jump: false, comboMove: null },
               {
                 unlimitedPractice: unlimitedPracticeRef.current,
                 pauseRpmDrain: BATTLE_CONFIG.awakening.pauseRpmDrainDuringCinematic && Boolean(awakenSeq && awakenSeq.active),
               }
             );
+            if (stepsRun === 0) {
+              pendingActionsRef.current.p1Action = null;
+              pendingActionsRef.current.p1BackHeld = false;
+              pendingActionsRef.current.p1DodgeDir = null;
+              pendingActionsRef.current.p1Jump = false;
+              pendingActionsRef.current.p1ComboMove = null;
+              pendingActionsRef.current.p2Action = null;
+              pendingActionsRef.current.p2BackHeld = false;
+              pendingActionsRef.current.p2Jump = false;
+              pendingActionsRef.current.p2ComboMove = null;
+            }
             stepsRun += 1;
 
             stepOut.clashes.forEach((c) => {
@@ -1969,14 +2253,33 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               }
             });
 
+            if (stepOut.jumpTriggered) {
+              soundEngine.playJump();
+            }
+
             if (stepOut.dashTriggered) {
               const dActor = stepOut.dashTriggered === "p1" ? sim.p1 : sim.p2;
               const dTheme = getBladeVfxTheme(dActor.build.layerId);
               const dLen = Math.hypot(dActor.vx, dActor.vz) || 1;
               sharedVfx.emitDash(dActor.x, dActor.y, dActor.z, dActor.vx / dLen, dActor.vz / dLen, dTheme.emissiveHex);
               soundEngine.playDash();
-              triggerSpeedLines(360);
+              triggerSpeedLines(stepOut.jumpTriggered ? 440 : 360);
             }
+
+            if (stepOut.targetLockEvent?.kind === "perfect_hit") {
+              showSlowMoBadge("GOLD SWEET-SPOT LOCK!", 650);
+              soundEngine.playDash();
+            } else if (stepOut.targetLockEvent?.kind === "counter_hit") {
+              showSlowMoBadge("CROSS-COUNTER INTERCEPT!", 650);
+              soundEngine.playDash();
+            }
+
+            stepOut.meteorImpacts.forEach((mi) => {
+              const mHex = parseInt(mi.colorHex.replace("#", ""), 16) || 0xf97316;
+              sharedVfx.emitMeteorImpact(mi.x, mi.y, mi.z, mHex);
+              soundEngine.playClash(1.25);
+              spawnMeteorExplosion(mi.x, mi.y, mi.z, mi.colorHex);
+            });
 
             stepOut.dodgeEvents.forEach((de) => {
               const ghost = allocSlot(afterimagePool);
@@ -1998,7 +2301,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
 
             stepOut.perfectDodgeEvents.forEach((pe) => {
               slowMoTimer = Math.max(slowMoTimer, pe.slowMoSec);
-              showSlowMoBadge("PERFECT DODGE · FREE COUNTER [X]!", 650);
+              showSlowMoBadge("PERFECT DODGE · FREE COUNTER [Q / Z]!", 700);
               const peActor = pe.owner === "p1" ? sim.p1 : sim.p2;
               const peLayer = getLayerById(peActor.build.layerId);
               announceCutsceneRef.current({
@@ -2008,8 +2311,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                 bladeName: peActor.build.name || peLayer.name,
                 elementLabel: peLayer.elementLabel ?? peLayer.subtitle,
                 specialName: "EVASIVE COUNTER READY",
-                abilityName: "FREE DASH",
-                abilityDesc: "0.4s Slow-Mo + Free Counter [X]",
+                abilityName: "FREE COUNTER",
+                abilityDesc: "0.4s Slow-Mo + Free Counter [Q / Z]",
+                image: peLayer.cutsceneImage,
                 accentColor: peActor.build.customColours?.emissive ?? peLayer.emissiveColor,
                 durationMs: 1200,
                 priority: true,
@@ -2068,31 +2372,34 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               const bladeTint = actor.build.customColours?.emissive ?? ct.colorHex;
               const hexNum = parseInt(bladeTint.replace("#", ""), 16) || 0x38bdf8;
               sharedVfx.emitSpecialMove(actor.x, actor.y, actor.z, ct.kind, hexNum);
-              if (ct.kind === "dash") {
-                triggerSpeedLines(420);
-                fovKickTimer = 0.18;
+              if (ct.kind === "dash" || ct.kind === "zigzag_blitz" || ct.kind === "meteor_strike" || ct.kind === "signature_art" || ct.kind === "aerial_intercept" || ct.kind === "target_lock_finisher" || ct.kind === "counter_lock_intercept") {
+                triggerSpeedLines(440);
+                fovKickTimer = 0.20;
               } else if (ct.kind === "guard" || ct.kind === "feint") {
                 soundEngine.playJump();
               }
               if (ct.kind !== "guard") {
+                const badgeCategory =
+                  ct.kind === "special"
+                    ? "SPIRIT ULTIMATE"
+                    : ct.kind === "feint"
+                    ? "FEINT"
+                    : ct.kind === "dash"
+                    ? "DASH"
+                    : "SIGNATURE ART";
                 announceCutsceneRef.current({
                   owner: ct.owner,
-                  badgeLabel:
-                    ct.kind === "special"
-                      ? `${ct.owner === "p1" ? "PLAYER 1" : "ENEMY"} · SPIRIT ULTIMATE`
-                      : ct.kind === "feint"
-                      ? `${ct.owner === "p1" ? "PLAYER 1" : "ENEMY"} · FEINT`
-                      : `${ct.owner === "p1" ? "PLAYER 1" : "ENEMY"} · DASH`,
+                  badgeLabel: `${ct.owner === "p1" ? "PLAYER 1" : "ENEMY"} · ${badgeCategory}`,
                   ownerName: actorOwnerName,
                   bladeName: bladeTitle,
                   elementLabel: actorLayer.elementLabel ?? actorLayer.subtitle,
                   specialName: ct.moveName.toUpperCase(),
-                  abilityName: ct.kind === "special" ? "100 SPIRIT" : "MOVE",
+                  abilityName: ct.kind === "special" ? "100 SPIRIT" : "ART",
                   abilityDesc: ct.shortEffect,
                   image: actorLayer.cutsceneImage,
                   accentColor: bladeTint,
                   durationMs: BATTLE_CONFIG.hud.bannerDurationMs,
-                  priority: ct.kind === "special",
+                  priority: ct.kind === "special" || ct.kind === "target_lock_finisher" || ct.kind === "counter_lock_intercept",
                 });
               }
             }
@@ -2363,6 +2670,51 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
 
       syncRig(p1Rig, sim.p1, p1TrailMesh, true);
       syncRig(p2Rig, sim.p2, p2TrailMesh, false);
+
+      // Update Aerial Target-Lock Reticle around opponent
+      const lockOwner =
+        sim.p1.targetLockWindowTimer > 0 ||
+        sim.p1.aerialTargetTimer > 0 ||
+        sim.p1.counterLockActiveTimer > 0
+          ? sim.p1
+          : sim.p2.targetLockWindowTimer > 0 ||
+            sim.p2.aerialTargetTimer > 0 ||
+            sim.p2.counterLockActiveTimer > 0
+          ? sim.p2
+          : null;
+      if (lockOwner) {
+        const lockedTarget = lockOwner.id === "p1" ? sim.p2 : sim.p1;
+        const winT = lockOwner.targetLockWindowTimer;
+        const inSweetSpot = winT >= 0.28 && winT <= 0.68;
+        const isDiving = lockOwner.aerialTargetTimer > 0 || lockOwner.counterLockActiveTimer > 0;
+        targetLockGroup.visible = true;
+        targetLockGroup.position.set(lockedTarget.x, lockedTarget.y + 0.14, lockedTarget.z);
+        lockReticleMat.uniforms["uTime"].value = now * 0.001;
+        lockReticleMat.uniforms["uProgress"].value = winT > 0 ? winT / 0.90 : 0.0;
+        lockReticleMat.uniforms["uSweetSpot"].value = inSweetSpot || lockOwner.targetLockPerfect ? 1.0 : 0.0;
+        lockReticleMat.uniforms["uLocked"].value = isDiving ? 1.0 : 0.0;
+        lockBeamMat.uniforms["uColor"].value.setHex(
+          inSweetSpot || lockOwner.targetLockPerfect ? 0xfacc15 : 0x38bdf8
+        );
+        lockBeamMat.uniforms["uIntensity"].value = isDiving ? 0.55 : inSweetSpot ? 0.45 : 0.22;
+      } else {
+        targetLockGroup.visible = false;
+      }
+
+      // 0.8s Counter Window Shrinking Ring Cue around Player 1
+      if ((sim.p1.counterLockWindowTimer > 0 || sim.p1.freeCounterTimer > 0) && !sim.finished) {
+        const ratio =
+          sim.p1.counterLockWindowTimer > 0
+            ? Math.max(0, Math.min(1, sim.p1.counterLockWindowTimer / BATTLE_CONFIG.gameplay.counterWindowSec))
+            : Math.max(0, Math.min(1, sim.p1.freeCounterTimer / 0.9));
+        counterRingMesh.visible = true;
+        counterRingMesh.position.set(sim.p1.x, getDishHeight(sim.p1.x, sim.p1.z, sim.stadium) + 0.12, sim.p1.z);
+        counterRingMesh.scale.setScalar(0.70 + ratio * 1.25);
+        counterRingMat.color.setHex(ratio < 0.45 || sim.p1.freeCounterTimer > 0 ? 0xfacc15 : 0x38bdf8);
+        counterRingMat.opacity = 0.72 + (1 - ratio) * 0.22;
+      } else {
+        counterRingMesh.visible = false;
+      }
 
       // Pooled Dash Spin Rings while either top executes an active Dash
       dashRingAccum += rawDt;
@@ -2868,9 +3220,21 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               : `${p1Eng}%`;
         }
         if (p1DashBtnRef.current) {
-          const canDash = sim.p1.state === "idle" && p1Eng >= 25;
+          const canDash = (sim.p1.state === "idle" || sim.p1.state === "recover") && (p1Eng >= 25 || sim.p1.freeCounterTimer > 0);
           p1DashBtnRef.current.disabled = !canDash;
           p1DashBtnRef.current.dataset.ready = canDash ? "true" : "false";
+        }
+        if (p1LockBtnRef.current) {
+          const isLockOpen = sim.p1.targetLockWindowTimer > 0;
+          const isSweet = sim.p1.targetLockWindowTimer >= 0.28 && sim.p1.targetLockWindowTimer <= 0.68;
+          const canLock = sim.p1.comboArtCooldown <= 0 || isLockOpen;
+          p1LockBtnRef.current.disabled = !canLock;
+          p1LockBtnRef.current.dataset.ready = isSweet ? "sweet" : isLockOpen ? "open" : canLock ? "true" : "false";
+        }
+        if (p1CounterBtnRef.current) {
+          const counterReady = (sim.p1.counterLockWindowTimer > 0 || sim.p1.freeCounterTimer > 0) && sim.p1.comboArtCooldown <= 0;
+          p1CounterBtnRef.current.disabled = !counterReady;
+          p1CounterBtnRef.current.dataset.ready = counterReady ? "true" : "false";
         }
         if (p1SpecialBtnRef.current) {
           const ready = sim.p1.state === "idle" && p1Eng >= 100;
@@ -2892,12 +3256,35 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             p1BuffBadgeRef.current.style.display = "inline-flex";
             p1BuffBadgeRef.current.style.borderColor = "#facc15";
             p1BuffBadgeRef.current.style.color = "#fef08a";
-            p1BuffBadgeRef.current.textContent = `⚡ FREE COUNTER [X] (${sim.p1.freeCounterTimer.toFixed(2)}s)`;
+            p1BuffBadgeRef.current.textContent = `⚡ FREE COUNTER [Q / Z] (${sim.p1.freeCounterTimer.toFixed(2)}s)`;
+          } else if (sim.p1.targetLockWindowTimer > 0) {
+            const isSweet = sim.p1.targetLockWindowTimer >= 0.28 && sim.p1.targetLockWindowTimer <= 0.68;
+            p1BuffBadgeRef.current.style.display = "inline-flex";
+            p1BuffBadgeRef.current.style.borderColor = isSweet ? "#facc15" : "#38bdf8";
+            p1BuffBadgeRef.current.style.color = isSweet ? "#fef08a" : "#e0f2fe";
+            p1BuffBadgeRef.current.textContent = isSweet
+              ? `🎯 SWEET-SPOT [Z/3] (${sim.p1.targetLockWindowTimer.toFixed(2)}s)`
+              : `🎯 TARGET LOCKING... (${sim.p1.targetLockWindowTimer.toFixed(2)}s)`;
+          } else if (sim.p1.counterLockWindowTimer > 0) {
+            p1BuffBadgeRef.current.style.display = "inline-flex";
+            p1BuffBadgeRef.current.style.borderColor = "#38bdf8";
+            p1BuffBadgeRef.current.style.color = "#e0f2fe";
+            p1BuffBadgeRef.current.textContent = `⚡ COUNTER READY [Q] (${sim.p1.counterLockWindowTimer.toFixed(2)}s)`;
           } else if (sim.p1.patternType && sim.p1.patternTimer > 0) {
             p1BuffBadgeRef.current.style.display = "inline-flex";
             p1BuffBadgeRef.current.style.borderColor = "#a855f7";
             p1BuffBadgeRef.current.style.color = "#f3e8ff";
             p1BuffBadgeRef.current.textContent = `🌀 ${sim.p1.patternType.toUpperCase()} (${sim.p1.patternTimer.toFixed(1)}s)`;
+          } else if (sim.p1.surgeBuffTimer > 0) {
+            p1BuffBadgeRef.current.style.display = "inline-flex";
+            p1BuffBadgeRef.current.style.borderColor = "#f59e0b";
+            p1BuffBadgeRef.current.style.color = "#fef3c7";
+            p1BuffBadgeRef.current.textContent = `⚡ SURGE BOOST (${sim.p1.surgeBuffTimer.toFixed(1)}s)`;
+          } else if (sim.p1.shieldBuffTimer > 0) {
+            p1BuffBadgeRef.current.style.display = "inline-flex";
+            p1BuffBadgeRef.current.style.borderColor = "#34d399";
+            p1BuffBadgeRef.current.style.color = "#d1fae5";
+            p1BuffBadgeRef.current.textContent = `🛡 GUARD SHELL (${sim.p1.shieldBuffTimer.toFixed(1)}s)`;
           } else if (sim.p1.state !== "idle" && sim.p1.activeAction) {
             const act = sim.p1.activeAction.toUpperCase();
             const phase = sim.p1.state.toUpperCase();
@@ -3026,6 +3413,12 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       domeGeo.dispose();
       boltGeo.dispose();
       turnLineGeo.dispose();
+      lockReticlePlane.geometry.dispose();
+      lockReticleMat.dispose();
+      lockBeam.geometry.dispose();
+      lockBeamMat.dispose();
+      counterRingGeo.dispose();
+      counterRingMat.dispose();
       afterimagePass.dispose();
       ue5GradePass.dispose();
       renderer.dispose();
@@ -3482,7 +3875,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               <span className="inline-block skew-x-10">3 · 2 · 1 · LET IT RIP!</span>
             </button>
             <span className="text-[10px] font-mono-tech text-slate-300 bg-slate-950/90 px-3 py-0.5 rounded-full border border-slate-800">
-              {p2Mode === "local_p2" ? "ARROWS Move" : "ARROWS / WASD Move"} · 2×Move Dodge (12 SP) · X Dash (25 SP) · SPACE Guard · SPACE+BACK Feint · E+Move Pattern (100 SP){p2Mode === "local_p2" ? " | P2: WASD Move · G Dash · F Guard/Feint · R Ult" : ""}
+              {p2Mode === "local_p2" ? "ARROWS Move" : "ARROWS / WASD Move"} · X+Move 360° Dodge (10 SP) · Z Dash (25 SP) · C Guard (+Back Feint) · SPACE Jump (+Z Meteor) · 1/2/3/Q Arts · E+Move Pattern{p2Mode === "local_p2" ? " | P2: WASD Move · G Dash · F Guard/Feint · T Jump · R Ult" : ""}
             </span>
           </div>
 
@@ -3552,45 +3945,74 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       {/* LIVE BATTLE ACTION BUTTONS */}
       {phase === "battling" && (
         <div className="absolute bottom-4 left-4 right-4 flex items-center justify-between pointer-events-none">
-          <div className="pointer-events-auto flex flex-wrap items-center gap-2">
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+            <button
+              onClick={triggerManualDodge}
+              className="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-cyan-500/25 border border-cyan-400/50 text-cyan-200 font-display font-bold text-xs tracking-wider uppercase transition cursor-pointer"
+            >
+              DODGE [X+Dir]
+            </button>
             <button
               ref={p1DashBtnRef}
               onClick={() => triggerManualDash("p1")}
               data-ready="true"
-              className="px-3.5 py-2.5 rounded-xl bg-slate-900/90 border border-slate-700 text-slate-500 font-display font-bold text-xs tracking-wider uppercase flex items-center gap-1.5 transition cursor-not-allowed data-[ready=true]:hover:bg-cyan-500/25 data-[ready=true]:border-cyan-400/60 data-[ready=true]:text-cyan-200 data-[ready=true]:cursor-pointer"
+              className="px-3 py-2 rounded-xl bg-slate-900/90 border border-slate-700 text-slate-500 font-display font-bold text-xs tracking-wider uppercase flex items-center gap-1 transition cursor-not-allowed data-[ready=true]:hover:bg-cyan-500/25 data-[ready=true]:border-cyan-400/60 data-[ready=true]:text-cyan-200 data-[ready=true]:cursor-pointer"
             >
-              <Zap className="w-4 h-4 text-cyan-400" /> DASH [X] · 25 SP
+              <Zap className="w-3.5 h-3.5 text-cyan-400" /> DASH [Z]
             </button>
             <button
               onClick={() => triggerManualGuard("p1", false)}
-              className="px-3.5 py-2.5 rounded-xl bg-slate-900/90 hover:bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 font-display font-bold text-xs tracking-wider uppercase transition cursor-pointer"
+              className="px-2.5 py-2 rounded-xl bg-slate-900/90 hover:bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 font-display font-bold text-xs tracking-wider uppercase transition cursor-pointer"
             >
-              GUARD [SPACE]
+              GUARD [C]
             </button>
             <button
               onClick={() => triggerManualGuard("p1", true)}
-              className="px-3.5 py-2.5 rounded-xl bg-slate-900/90 hover:bg-violet-500/25 border border-violet-400/50 text-violet-200 font-display font-bold text-xs tracking-wider uppercase transition cursor-pointer"
+              className="px-2.5 py-2 rounded-xl bg-slate-900/90 hover:bg-violet-500/25 border border-violet-400/50 text-violet-200 font-display font-bold text-xs tracking-wider uppercase transition cursor-pointer"
             >
-              FEINT [SPACE+BACK]
+              FEINT [C+↓]
+            </button>
+            <button
+              onClick={() => triggerManualJump("p1")}
+              className="px-2.5 py-2 rounded-xl bg-slate-900/90 hover:bg-sky-500/25 border border-sky-400/50 text-sky-200 font-display font-bold text-xs tracking-wider uppercase transition cursor-pointer"
+            >
+              JUMP [SPC]
+            </button>
+            <button
+              ref={p1LockBtnRef}
+              onClick={() => triggerManualCombo("p1", "aerial_intercept")}
+              data-ready="true"
+              className="px-2.5 py-2 rounded-xl bg-slate-900/90 border border-slate-700 text-slate-500 font-display font-bold text-xs tracking-wider uppercase transition cursor-not-allowed data-[ready=true]:hover:bg-cyan-500/25 data-[ready=true]:border-cyan-400/50 data-[ready=true]:text-cyan-200 data-[ready=true]:cursor-pointer data-[ready=open]:bg-cyan-500/30 data-[ready=open]:border-cyan-300 data-[ready=open]:text-white data-[ready=open]:cursor-pointer data-[ready=sweet]:bg-amber-400 data-[ready=sweet]:border-amber-200 data-[ready=sweet]:text-slate-950 data-[ready=sweet]:cursor-pointer"
+            >
+              LOCK [3]
+            </button>
+            <button
+              ref={p1CounterBtnRef}
+              onClick={() => triggerManualCombo("p1", "counter_lock_intercept")}
+              disabled
+              data-ready="false"
+              className="px-2.5 py-2 rounded-xl bg-slate-900/90 border border-slate-700 text-slate-500 font-display font-bold text-xs tracking-wider uppercase transition cursor-not-allowed data-[ready=true]:bg-amber-400 data-[ready=true]:border-amber-200 data-[ready=true]:text-slate-950 data-[ready=true]:shadow-[0_0_20px_rgba(250,204,21,0.65)] data-[ready=true]:cursor-pointer"
+            >
+              COUNTER [Q]
             </button>
             <button
               ref={p1SpecialBtnRef}
               onClick={() => triggerManualSpecial("p1")}
               disabled
               data-ready="false"
-              className="px-4 py-2.5 rounded-xl font-display font-bold text-xs tracking-wider uppercase flex items-center gap-1.5 transition bg-slate-900/90 border border-slate-700 text-slate-500 cursor-not-allowed data-[ready=true]:bg-gradient-to-r data-[ready=true]:from-amber-400 data-[ready=true]:to-orange-500 data-[ready=true]:text-slate-950 data-[ready=true]:border-amber-300 data-[ready=true]:shadow-[0_0_25px_rgba(251,191,36,0.7)] data-[ready=true]:cursor-pointer"
+              className="px-3.5 py-2 rounded-xl font-display font-bold text-xs tracking-wider uppercase flex items-center gap-1.5 transition bg-slate-900/90 border border-slate-700 text-slate-500 cursor-not-allowed data-[ready=true]:bg-gradient-to-r data-[ready=true]:from-amber-400 data-[ready=true]:to-orange-500 data-[ready=true]:text-slate-950 data-[ready=true]:border-amber-300 data-[ready=true]:shadow-[0_0_25px_rgba(251,191,36,0.7)] data-[ready=true]:cursor-pointer"
             >
-              <Flame className="w-4 h-4" /> {p1Layer.specialName} [E] · 100 SP
+              <Flame className="w-3.5 h-3.5" /> {p1Layer.specialName} [E]
             </button>
           </div>
 
           <div className="pointer-events-auto flex flex-col items-end gap-1.5">
             {showMoveSet && (
-              <div className="bg-slate-950/92 border border-cyan-500/40 rounded-xl p-2.5 shadow-xl backdrop-blur-sm max-w-[340px]">
+              <div className="bg-slate-950/92 border border-cyan-500/40 rounded-xl p-2.5 shadow-xl backdrop-blur-sm max-w-[350px]">
                 <div className="flex items-center justify-between gap-3 mb-1 px-0.5">
                   <div className="min-w-0">
                     <div className="text-[9px] font-display font-black uppercase tracking-widest text-cyan-300 truncate">
-                      {p1Layer.name} · 3 ACTIONS (DASH &gt; FEINT &gt; GUARD &gt; DASH)
+                      {p1Layer.name} · MOVE SET &amp; 360° DODGE [X+ARROW]
                     </div>
                     <div className="text-[9px] font-mono-tech text-amber-300/90 truncate">
                       {p1Layer.elementLabel} · Passive: {p1Cfg.passive.name}
@@ -3642,22 +4064,28 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                 <>
                   <button
                     onClick={() => triggerManualGuard("p2", false)}
-                    className="px-3 py-2.5 rounded-xl bg-slate-900/90 hover:bg-rose-500/25 border border-rose-400/50 text-rose-200 font-display font-bold text-xs uppercase cursor-pointer"
+                    className="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-rose-500/25 border border-rose-400/50 text-rose-200 font-display font-bold text-xs uppercase cursor-pointer"
                   >
                     P2 Guard [F]
                   </button>
                   <button
                     onClick={() => triggerManualDash("p2")}
-                    className="px-3 py-2.5 rounded-xl bg-slate-900/90 hover:bg-rose-500/25 border border-rose-400/50 text-rose-200 font-display font-bold text-xs uppercase cursor-pointer"
+                    className="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-rose-500/25 border border-rose-400/50 text-rose-200 font-display font-bold text-xs uppercase cursor-pointer"
                   >
                     P2 Dash [G]
+                  </button>
+                  <button
+                    onClick={() => triggerManualJump("p2")}
+                    className="px-3 py-2 rounded-xl bg-slate-900/90 hover:bg-rose-500/25 border border-rose-400/50 text-rose-200 font-display font-bold text-xs uppercase cursor-pointer"
+                  >
+                    P2 Jump [T]
                   </button>
                   <button
                     ref={p2SpecialBtnRef}
                     onClick={() => triggerManualSpecial("p2")}
                     disabled
                     data-ready="false"
-                    className="px-3.5 py-2.5 rounded-xl font-display font-bold text-xs uppercase bg-slate-900/90 border border-slate-700 text-slate-500 data-[ready=true]:bg-rose-500 data-[ready=true]:text-white data-[ready=true]:cursor-pointer"
+                    className="px-3.5 py-2 rounded-xl font-display font-bold text-xs uppercase bg-slate-900/90 border border-slate-700 text-slate-500 data-[ready=true]:bg-rose-500 data-[ready=true]:text-white data-[ready=true]:cursor-pointer"
                   >
                     P2 Ult [R]
                   </button>
