@@ -12,6 +12,7 @@ export const INFERNO_DRAKE_CONFIG: BladeCombatConfig = {
     movement: "pounce, double strike",
     dodgeTrail: "claw-mark afterimage",
     dodgeTrailPreset: "claw_afterimage",
+    bannerImage: "/assets/cutscenes/cutscene-red-tiger.jpg",
     tacticalTag: "OFFENSE",
   },
   passive: {
@@ -66,7 +67,7 @@ export const INFERNO_DRAKE_CONFIG: BladeCombatConfig = {
         label: "Crimson Pierce",
         forwardImpulse: 14.5,
         tangentImpulse: 1.4,
-        liftVy: 2.2,
+        liftVy: 3.4,
         speedMult: 1.25,
         dmgMult: 1.44,
         knockbackMult: 1.30,

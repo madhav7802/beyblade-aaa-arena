@@ -550,6 +550,12 @@ function enterBladeAction(
     blade.dodgeCooldownTimer = cfg.actions.dodge.cooldownSec;
     blade.invincibleTimer = cfg.actions.dodge.activeSec;
     blade.perfectDodgeConsumed = false;
+    if (
+      cfg.presentation.dodgeTrailPreset === "gold_shield_flash" ||
+      cfg.presentation.dodgeTrailPreset === "stone_wall_brace"
+    ) {
+      blade.shieldBuffTimer = Math.max(blade.shieldBuffTimer, 0.36);
+    }
     blade.bufferedAction = null;
     blade.bufferedTimer = 0;
     blade.state = "active";
@@ -1179,12 +1185,51 @@ export function stepSimulation(
             b.freeCounterTimer = activeCfg.actions.dodge.counterWindowSec;
             perfectDodgeEvents.push({ owner: b.id, x: b.x, y: b.y, z: b.z, slowMoSec: 0.4 });
           }
-        } else if (b.activeAction === "dash" && b.railDashTimer > 0 && !b.ringOut && !b.bursted) {
-          b.railDashTimer += dt;
-          const v = getDashVariantConfig(activeCfg.actions.dash, b.actionVariant);
-          const steerSpeed = 12.8 * v.speedMult;
-          b.vx += (foeNx * steerSpeed - b.vx) * Math.min(1, 5.5 * dt);
-          b.vz += (foeNz * steerSpeed - b.vz) * Math.min(1, 5.5 * dt);
+        } else if (b.activeAction === "dash" && !b.ringOut && !b.bursted) {
+          const dashCfg = activeCfg.actions.dash;
+          if (
+            activeCfg.presentation.energyPreset === "twin_slash_embers" &&
+            !b.zigzagCrossTriggered &&
+            b.stateTimer <= dashCfg.activeSec * 0.5
+          ) {
+            // Red Tiger: "pounce, double strike" — crisp second strike lunge!
+            b.zigzagCrossTriggered = true;
+            b.vx = foeNx * 13.8 + foeTx * 2.2;
+            b.vz = foeNz * 13.8 + foeTz * 2.2;
+            turnEvents.push({ owner: b.id, x: b.x, y: b.y, z: b.z, vx: b.vx, vz: b.vz, colorHex: activeLayer.emissiveColor });
+          } else if (
+            activeCfg.presentation.energyPreset === "violet_moon_mist" &&
+            b.actionVariant !== "forward"
+          ) {
+            // Silver Wolf: "circling hunt, rear attack" — hooks behind rival's back!
+            const fSpd = Math.hypot(foe.vx, foe.vz);
+            const rearX = fSpd > 0.4 ? foe.x - (foe.vx / fSpd) * 1.4 : foe.x - foeNx * 1.4;
+            const rearZ = fSpd > 0.4 ? foe.z - (foe.vz / fSpd) * 1.4 : foe.z - foeNz * 1.4;
+            const rdx = rearX - b.x;
+            const rdz = rearZ - b.z;
+            const rLen = Math.hypot(rdx, rdz) || 1;
+            b.vx += ((rdx / rLen) * 13.2 - b.vx) * Math.min(1, 6.5 * dt);
+            b.vz += ((rdz / rLen) * 13.2 - b.vz) * Math.min(1, 6.5 * dt);
+          } else if (b.railDashTimer > 0) {
+            b.railDashTimer += dt;
+            const v = getDashVariantConfig(dashCfg, b.actionVariant);
+            const steerSpeed = 12.8 * v.speedMult;
+            b.vx += (foeNx * steerSpeed - b.vx) * Math.min(1, 5.5 * dt);
+            b.vz += (foeNz * steerSpeed - b.vz) * Math.min(1, 5.5 * dt);
+          }
+        }
+        if (b.stateTimer <= 0) {
+          b.zigzagCrossTriggered = false;
+        }
+
+        // Gold Lion: "heavy centre hold, roar push" anchors toward stadium core
+        if (
+          activeCfg.presentation.energyPreset === "gold_shockwave_crown" &&
+          (b.activeAction === "guard" || b.activeAction === "special") &&
+          b.y <= groundY + 0.18
+        ) {
+          b.vx += -b.x * 2.4 * dt;
+          b.vz += -b.z * 2.4 * dt;
         }
 
         if (b.stateTimer <= 0) {

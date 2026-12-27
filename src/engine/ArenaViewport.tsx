@@ -1062,6 +1062,261 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       return pool[0]; // recycle oldest smoothly if saturated
     };
 
+    const spawnPoolParticle = (
+      pool: PoolSlot[],
+      x: number,
+      y: number,
+      z: number,
+      colorHex: number,
+      opts: {
+        vx?: number;
+        vy?: number;
+        vz?: number;
+        rx?: number;
+        ry?: number;
+        rz?: number;
+        scale?: number;
+        maxLife?: number;
+        growRate?: number;
+        opacity?: number;
+      }
+    ) => {
+      const slot = allocSlot(pool);
+      slot.active = true;
+      slot.mesh.visible = true;
+      slot.mesh.position.set(x, y, z);
+      slot.mesh.rotation.set(opts.rx ?? 0, opts.ry ?? 0, opts.rz ?? 0);
+      slot.mesh.scale.setScalar(opts.scale ?? 1.0);
+      (slot.mesh.material as THREE.MeshBasicMaterial).color.setHex(colorHex);
+      slot.vx = opts.vx ?? 0;
+      slot.vy = opts.vy ?? 0;
+      slot.vz = opts.vz ?? 0;
+      slot.life = 0;
+      slot.maxLife = opts.maxLife ?? 0.3;
+      slot.growRate = opts.growRate ?? 0;
+      slot.baseOpacity = opts.opacity ?? 0.85;
+    };
+
+    // Pooled bespoke Energy VFX per blade preset
+    const emitBladeSignatureVfx = (actor: ArenaSimulation["p1"]) => {
+      const preset = getBladeCombatConfig(actor.build.layerId).presentation.energyPreset;
+      const x = actor.x;
+      const y = actor.y;
+      const z = actor.z;
+      if (preset === "jagged_cyan_lightning") {
+        for (let i = 0; i < 4; i++) {
+          const ang = (i / 4) * Math.PI * 2 + Math.random() * 0.5;
+          spawnPoolParticle(boltPool, x + Math.cos(ang) * 0.45, y + 0.3, z + Math.sin(ang) * 0.45, i % 2 === 0 ? 0x00e5ff : 0xbae6fd, {
+            rx: Math.random() * 0.8,
+            ry: ang,
+            rz: (Math.random() - 0.5) * 1.4,
+            vx: actor.vx * 0.35,
+            vy: 0.6,
+            vz: actor.vz * 0.35,
+            maxLife: 0.22,
+            opacity: 0.92,
+          });
+        }
+      } else if (preset === "twin_slash_embers") {
+        for (let i = 0; i < 2; i++) {
+          spawnPoolParticle(slashPool, x, y + 0.24 + i * 0.14, z, i === 0 ? 0xef4444 : 0xff5a1f, {
+            rx: 0.25 - i * 0.5,
+            ry: Math.atan2(actor.vx, actor.vz) + (i === 0 ? 0.45 : -0.45),
+            scale: 1.25,
+            maxLife: 0.26,
+            growRate: 3.5,
+            opacity: 0.88,
+          });
+        }
+        for (let i = 0; i < 6; i++) {
+          const ang = Math.random() * Math.PI * 2;
+          sharedVfx.emitParticle({
+            x,
+            y: y + 0.18,
+            z,
+            vx: Math.cos(ang) * 3.8,
+            vy: 2.0 + Math.random() * 2.2,
+            vz: Math.sin(ang) * 3.8,
+            life: 0.42,
+            size: 0.28,
+            colorHex: i % 2 === 0 ? 0xff3b1f : 0xfbbf24,
+            mode: 1,
+          });
+        }
+      } else if (preset === "gold_shockwave_crown") {
+        spawnPoolParticle(wavePool, x, y + 0.16, z, 0xfacc15, {
+          scale: 0.95,
+          maxLife: 0.34,
+          growRate: 10.5,
+          opacity: 0.78,
+        });
+        for (let i = 0; i < 5; i++) {
+          const ang = (i / 5) * Math.PI * 2;
+          spawnPoolParticle(boltPool, x + Math.cos(ang) * 0.5, y + 0.45, z + Math.sin(ang) * 0.5, i % 2 === 0 ? 0xfacc15 : 0xfef08a, {
+            rx: 0.12,
+            ry: ang,
+            rz: 0.18,
+            vy: 2.2,
+            scale: 1.15,
+            maxLife: 0.28,
+            opacity: 0.86,
+          });
+        }
+      } else if (preset === "violet_moon_mist") {
+        for (let i = 0; i < 2; i++) {
+          spawnPoolParticle(slashPool, x, y + 0.22, z, i === 0 ? 0xa855f7 : 0xe879f9, {
+            ry: Math.atan2(actor.vx, actor.vz) + i * Math.PI * 0.7,
+            scale: 1.35,
+            maxLife: 0.30,
+            growRate: 3.0,
+            opacity: 0.84,
+          });
+        }
+        for (let i = 0; i < 4; i++) {
+          const ang = (i / 4) * Math.PI * 2;
+          spawnPoolParticle(dustPool, x + Math.cos(ang) * 0.42, y + 0.18, z + Math.sin(ang) * 0.42, 0x7c3aed, {
+            vx: Math.cos(ang) * 2.4,
+            vy: 0.8,
+            vz: Math.sin(ang) * 2.4,
+            scale: 1.2,
+            maxLife: 0.44,
+            growRate: 1.8,
+            opacity: 0.48,
+          });
+        }
+      } else if (preset === "cyan_runes_shards") {
+        spawnPoolParticle(wavePool, x, y + 0.14, z, 0x22d3ee, {
+          scale: 1.0,
+          maxLife: 0.32,
+          growRate: 8.8,
+          opacity: 0.76,
+        });
+        for (let i = 0; i < 5; i++) {
+          const ang = (i / 5) * Math.PI * 2 + Math.random() * 0.3;
+          spawnPoolParticle(debrisPool, x + Math.cos(ang) * 0.35, y + 0.2, z + Math.sin(ang) * 0.35, i % 2 === 0 ? 0x92400e : 0xb45309, {
+            rx: Math.random() * 2,
+            ry: ang,
+            rz: Math.random() * 2,
+            vx: Math.cos(ang) * 5.2,
+            vy: 3.0 + Math.random() * 2.0,
+            vz: Math.sin(ang) * 5.2,
+            scale: 1.05,
+            maxLife: 0.42,
+            opacity: 0.9,
+          });
+        }
+      }
+    };
+
+    // Pooled Dodge Trail per blade preset (electric blink, claw mark, gold shield flash, wolf blur, stone brace)
+    const emitBladeDodgeTrail = (actor: ArenaSimulation["p1"], x: number, y: number, z: number, colorHex: string) => {
+      const preset = getBladeCombatConfig(actor.build.layerId).presentation.dodgeTrailPreset;
+      const baseColorNum = parseInt(colorHex.replace("#", ""), 16) || 0x38bdf8;
+      spawnPoolParticle(afterimagePool, x, y + 0.16, z, baseColorNum, {
+        scale: 1.35,
+        maxLife: 0.28,
+        growRate: 1.6,
+        opacity: 0.58,
+      });
+
+      if (preset === "electric_blink") {
+        for (let b = 0; b < 5; b++) {
+          const ang = (b / 5) * Math.PI * 2 + Math.random() * 0.4;
+          spawnPoolParticle(boltPool, x + Math.cos(ang) * 0.35, y + 0.28, z + Math.sin(ang) * 0.35, b % 2 === 0 ? 0x00e5ff : 0xe0f2fe, {
+            rx: Math.random() * 1.1,
+            ry: ang,
+            rz: (Math.random() - 0.5) * 1.2,
+            vx: actor.vx * 0.25,
+            vy: 0.4,
+            vz: actor.vz * 0.25,
+            scale: 1.1,
+            maxLife: 0.22,
+            opacity: 0.94,
+          });
+        }
+        spawnPoolParticle(wavePool, x, y + 0.14, z, 0x00e5ff, {
+          scale: 0.8,
+          maxLife: 0.24,
+          growRate: 8.5,
+          opacity: 0.72,
+        });
+      } else if (preset === "claw_afterimage") {
+        const moveAng = Math.atan2(actor.vx, actor.vz);
+        for (let c = -1; c <= 1; c++) {
+          spawnPoolParticle(turnLinePool, x + Math.cos(moveAng) * c * 0.26, y + 0.24, z - Math.sin(moveAng) * c * 0.26, 0xef4444, {
+            ry: moveAng,
+            scale: 1.3,
+            maxLife: 0.28,
+            opacity: 0.92,
+          });
+        }
+        spawnPoolParticle(slashPool, x, y + 0.2, z, 0xff5a1f, {
+          ry: moveAng,
+          scale: 1.15,
+          maxLife: 0.24,
+          growRate: 3.0,
+          opacity: 0.85,
+        });
+      } else if (preset === "gold_shield_flash") {
+        spawnPoolParticle(domePool, x, y + 0.18, z, 0xfacc15, {
+          scale: 1.2,
+          maxLife: 0.26,
+          growRate: 3.2,
+          opacity: 0.62,
+        });
+        spawnPoolParticle(wavePool, x, y + 0.14, z, 0xfef08a, {
+          scale: 0.9,
+          maxLife: 0.26,
+          growRate: 7.8,
+          opacity: 0.74,
+        });
+      } else if (preset === "ghost_wolf_blur") {
+        const vSpd = Math.hypot(actor.vx, actor.vz) || 1;
+        const nx = actor.vx / vSpd;
+        const nz = actor.vz / vSpd;
+        for (let g = 1; g <= 2; g++) {
+          spawnPoolParticle(afterimagePool, x - nx * g * 0.42, y + 0.16, z - nz * g * 0.42, g === 1 ? 0xa855f7 : 0xc084fc, {
+            scale: 1.25 - g * 0.12,
+            maxLife: 0.30 + g * 0.04,
+            growRate: 1.2,
+            opacity: 0.52,
+          });
+        }
+        spawnPoolParticle(dustPool, x, y + 0.16, z, 0x7c3aed, {
+          scale: 1.25,
+          maxLife: 0.38,
+          growRate: 1.6,
+          opacity: 0.46,
+        });
+      } else if (preset === "stone_wall_brace") {
+        spawnPoolParticle(scorchPool, x, getDishHeight(x, z, stadium) + 0.03, z, 0xd97706, {
+          scale: 1.15,
+          maxLife: 1.8,
+          growRate: 0.1,
+          opacity: 0.45,
+        });
+        spawnPoolParticle(wavePool, x, y + 0.14, z, 0x22d3ee, {
+          scale: 0.85,
+          maxLife: 0.26,
+          growRate: 8.2,
+          opacity: 0.72,
+        });
+        for (let d = 0; d < 4; d++) {
+          const ang = (d / 4) * Math.PI * 2 + 0.3;
+          spawnPoolParticle(debrisPool, x + Math.cos(ang) * 0.3, y + 0.18, z + Math.sin(ang) * 0.3, 0x92400e, {
+            rx: 1.0,
+            ry: ang,
+            vx: Math.cos(ang) * 4.4,
+            vy: 2.6,
+            vz: Math.sin(ang) * 4.4,
+            scale: 1.0,
+            maxLife: 0.36,
+            opacity: 0.9,
+          });
+        }
+      }
+    };
+
     let clashPulse = 0;
     let physicsAccumulator = 0;
     let lastAwakeningWallMs = -10000;
@@ -1267,6 +1522,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       awakenQueue.length = 0;
       targetLockGroup.visible = false;
       counterRingMesh.visible = false;
+      p1ShieldSphere.visible = false;
+      p2ShieldSphere.visible = false;
       setSpinFinishBanner(null);
       fpsFrames = 0;
       fpsAccum = 0;
@@ -2355,28 +2612,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             if (stepOut.dashTriggered) {
               const dActor = stepOut.dashTriggered === "p1" ? sim.p1 : sim.p2;
               const dTheme = getBladeVfxTheme(dActor.build.layerId);
-              const dCfg = getBladeCombatConfig(dActor.build.layerId);
               const dLen = Math.hypot(dActor.vx, dActor.vz) || 1;
               sharedVfx.emitDash(dActor.x, dActor.y, dActor.z, dActor.vx / dLen, dActor.vz / dLen, dTheme.emissiveHex);
-              if (dCfg.presentation.energyPreset === "jagged_cyan_lightning") {
-                for (let bIdx = 0; bIdx < 4; bIdx++) {
-                  const bolt = allocSlot(boltPool);
-                  bolt.active = true;
-                  bolt.mesh.visible = true;
-                  const ang = (bIdx / 4) * Math.PI * 2 + Math.random() * 0.5;
-                  bolt.mesh.position.set(dActor.x + Math.cos(ang) * 0.45, dActor.y + 0.3, dActor.z + Math.sin(ang) * 0.45);
-                  bolt.mesh.rotation.set(Math.random() * 0.8, ang, (Math.random() - 0.5) * 1.4);
-                  bolt.mesh.scale.setScalar(1.0);
-                  (bolt.mesh.material as THREE.MeshBasicMaterial).color.setHex(bIdx % 2 === 0 ? 0x00e5ff : 0xbae6fd);
-                  bolt.vx = dActor.vx * 0.35;
-                  bolt.vy = 0.6;
-                  bolt.vz = dActor.vz * 0.35;
-                  bolt.life = 0;
-                  bolt.maxLife = 0.22;
-                  bolt.growRate = 0;
-                  bolt.baseOpacity = 0.92;
-                }
-              }
+              emitBladeSignatureVfx(dActor);
               soundEngine.playDash();
               triggerSpeedLines(stepOut.jumpTriggered ? 440 : 360);
             }
@@ -2398,52 +2636,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
 
             stepOut.dodgeEvents.forEach((de) => {
               const deActor = de.owner === "p1" ? sim.p1 : sim.p2;
-              const deCfg = getBladeCombatConfig(deActor.build.layerId);
-              const ghost = allocSlot(afterimagePool);
-              ghost.active = true;
-              ghost.mesh.visible = true;
-              ghost.mesh.position.set(de.x, de.y + 0.16, de.z);
-              ghost.mesh.scale.setScalar(1.35);
-              (ghost.mesh.material as THREE.MeshBasicMaterial).color.set(de.colorHex);
-              ghost.vx = 0;
-              ghost.vy = 0;
-              ghost.vz = 0;
-              ghost.life = 0;
-              ghost.maxLife = 0.28;
-              ghost.growRate = 1.6;
-              ghost.baseOpacity = 0.58;
-              if (deCfg.presentation.dodgeTrailPreset === "electric_blink") {
-                for (let b = 0; b < 5; b++) {
-                  const bolt = allocSlot(boltPool);
-                  bolt.active = true;
-                  bolt.mesh.visible = true;
-                  const ang = (b / 5) * Math.PI * 2 + Math.random() * 0.4;
-                  bolt.mesh.position.set(de.x + Math.cos(ang) * 0.35, de.y + 0.28, de.z + Math.sin(ang) * 0.35);
-                  bolt.mesh.rotation.set(Math.random() * 1.1, ang, (Math.random() - 0.5) * 1.2);
-                  bolt.mesh.scale.setScalar(1.1);
-                  (bolt.mesh.material as THREE.MeshBasicMaterial).color.setHex(b % 2 === 0 ? 0x00e5ff : 0xe0f2fe);
-                  bolt.vx = (deActor.vx - 0) * 0.25;
-                  bolt.vy = 0.4;
-                  bolt.vz = (deActor.vz - 0) * 0.25;
-                  bolt.life = 0;
-                  bolt.maxLife = 0.22;
-                  bolt.growRate = 0;
-                  bolt.baseOpacity = 0.94;
-                }
-                const ring = allocSlot(wavePool);
-                ring.active = true;
-                ring.mesh.visible = true;
-                ring.mesh.position.set(de.x, de.y + 0.14, de.z);
-                ring.mesh.scale.setScalar(0.8);
-                (ring.mesh.material as THREE.MeshBasicMaterial).color.setHex(0x00e5ff);
-                ring.vx = 0;
-                ring.vy = 0;
-                ring.vz = 0;
-                ring.life = 0;
-                ring.maxLife = 0.24;
-                ring.growRate = 8.5;
-                ring.baseOpacity = 0.72;
-              }
+              emitBladeDodgeTrail(deActor, de.x, de.y, de.z, de.colorHex);
               soundEngine.playDash();
               triggerSpeedLines(240);
             });
@@ -2521,6 +2714,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               const bladeTint = actor.build.customColours?.emissive ?? ct.colorHex;
               const hexNum = parseInt(bladeTint.replace("#", ""), 16) || 0x38bdf8;
               sharedVfx.emitSpecialMove(actor.x, actor.y, actor.z, ct.kind, hexNum);
+              if (ct.kind === "special" || ct.kind === "signature_art" || ct.kind === "zigzag_blitz") {
+                emitBladeSignatureVfx(actor);
+              }
               if (ct.kind === "dash" || ct.kind === "zigzag_blitz" || ct.kind === "meteor_strike" || ct.kind === "signature_art" || ct.kind === "aerial_intercept" || ct.kind === "target_lock_finisher" || ct.kind === "counter_lock_intercept") {
                 triggerSpeedLines(440);
                 fovKickTimer = 0.20;
