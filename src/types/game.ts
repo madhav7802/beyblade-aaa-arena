@@ -36,6 +36,10 @@ export type SpecialMoveType =
   | "molten_eruption";
 
 export type ComboMoveKind =
+  | "dash"
+  | "guard"
+  | "feint"
+  | "special"
   | "zigzag_blitz"
   | "meteor_strike"
   | "signature_art"

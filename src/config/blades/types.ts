@@ -1,4 +1,78 @@
-import { BladeComboMove, BladeMoveTuning, SpecialMoveType } from "@/types/game";
+import { BladeComboMove, SpecialMoveType } from "@/types/game";
+
+export type TopActionState = "idle" | "windup" | "active" | "recover" | "stunned";
+export type TopActionType = "dash" | "guard" | "feint" | "special";
+export type ActionDirectionVariant = "neutral" | "forward" | "side" | "back";
+
+export interface DashVariantConfig {
+  label: string;
+  forwardImpulse: number;
+  tangentImpulse: number;
+  liftVy: number;
+  speedMult: number;
+  dmgMult: number;
+  knockbackMult: number;
+  railOrbit: boolean;
+  rpmSteal?: number;
+}
+
+export interface BladeDashConfig {
+  spiritCost: number;
+  windupSec: number;
+  activeSec: number;
+  recoverSec: number;
+  catchFeintDmgMult: number;
+  catchFeintStunSec: number;
+  neutral: DashVariantConfig;
+  forward: DashVariantConfig;
+  side: DashVariantConfig;
+}
+
+export interface BladeGuardConfig {
+  spiritCost: number;
+  windupSec: number;
+  activeSec: number;
+  recoverSec: number;
+  dmgReduction: number;
+  counterReflectRatio: number;
+  stunInflictSec: number;
+  recoilImpulse: number;
+  velocityDamp: number;
+}
+
+export interface BladeFeintConfig {
+  spiritCost: number;
+  windupSec: number;
+  activeSec: number;
+  recoverSec: number;
+  backImpulse: number;
+  tangentImpulse: number;
+  guardBreakDmgMult: number;
+  stunInflictSec: number;
+  rpmRestore: number;
+}
+
+export interface BladeSpecialConfig {
+  spiritCost: number;
+  windupSec: number;
+  activeSec: number;
+  recoverSec: number;
+  auraDurationSec: number;
+  velScale: number;
+  forwardImpulse: number;
+  tangentImpulse: number;
+  centerPullWeight: number;
+  liftVy: number;
+  rpmGain: number;
+  burstHeal: number;
+  aoeRadius: number;
+  aoeImpulse: number;
+  aoeLiftVy: number;
+  stealRadius: number;
+  stealRpmRatio: number;
+  stealRpmCap: number;
+  hitStopSec: number;
+}
 
 export interface BladePassiveProfile {
   name: string;
@@ -7,22 +81,17 @@ export interface BladePassiveProfile {
   spinEqualizationOptOut: boolean;
   baseContactStealRpm: number;
   wallDrainScale: number;
-  shieldMitigation: number;
   shieldCounterReflect: boolean;
-  targetLockStealRpm: number;
 }
 
 export interface BladeAwakeningProfile {
   cooldownRate: number;
-  dashCooldown: number | null;
-  airDashCooldown: number | null;
   maxLinearSpeed: number;
   floorDragScale: number;
   rpmDecayMult: number;
   ringOutImmunity: boolean;
   wallZeroDrain: boolean;
   wallRestitution: number | null;
-  shieldOrAwakenedWallResist: boolean;
   sustainRpmPerSec: number;
   vortexPullAccel: number;
   spinStealAuraPerSec: number;
@@ -35,48 +104,6 @@ export interface BladeAwakeningProfile {
   stanceConditionalBalance: boolean;
 }
 
-export interface BladeUltimateImpulse {
-  velScale: number;
-  forwardImpulse: number;
-  tangentImpulse: number;
-  centerPullWeight: number;
-  vySet?: number;
-  vyMin?: number;
-  rpmGain: number;
-  burstHeal: number;
-  shieldSec: number;
-  surgeSec: number;
-  repelRadius: number;
-  repelImpulse: number;
-  repelVy: number;
-  pullRadius: number;
-  pullImpulse: number;
-  stealRadius: number;
-  stealRpmRatio: number;
-  stealRpmCap: number;
-  hitRadius: number;
-  hitStopSec: number;
-}
-
-export interface BladeSignatureArtConfig {
-  replaceVelocity: boolean;
-  velScale: number;
-  forwardSpeed: number;
-  tangentSpeed: number;
-  minVy: number;
-  rpmGain: number;
-  burstHeal: number;
-  surgeSec: number;
-  shieldSec: number;
-  dashTimer: number;
-  aoeRadius: number;
-  aoeRadialImpulse: number;
-  aoeVy: number;
-  stealRpmRatio: number;
-  stealRpmCap: number;
-  stealBurstHeal: number;
-}
-
 export interface BladeVfxBurstProfile {
   shockWaveVy: number;
   sparkSpeed: number;
@@ -84,15 +111,18 @@ export interface BladeVfxBurstProfile {
   sparkVySpread: number;
 }
 
-/** Per-blade canonical gameplay, move tuning, passive, awakening, and VFX profile. */
+/** Per-blade canonical config data: passive, 3 actions (+ variants), awakening & VFX. */
 export interface BladeCombatConfig {
   id: string;
   specialType: SpecialMoveType;
   passive: BladePassiveProfile;
   awakening: BladeAwakeningProfile;
-  ultimate: BladeUltimateImpulse;
-  signatureArt: BladeSignatureArtConfig;
-  moveTuning: BladeMoveTuning;
+  actions: {
+    dash: BladeDashConfig;
+    guard: BladeGuardConfig;
+    feint: BladeFeintConfig;
+    special: BladeSpecialConfig;
+  };
   moves: BladeComboMove[];
   vfx: BladeVfxBurstProfile;
 }

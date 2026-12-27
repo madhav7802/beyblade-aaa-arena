@@ -1,7 +1,6 @@
 import {
   BladeBuild,
   BladeComboMove,
-  BladeMoveTuning,
   CareerOpponent,
   ComputedPhysicsStats,
   EnergyLayer,
@@ -758,11 +757,6 @@ export function getUpgradeCost(currentLevel: number): number {
 }
 
 export { getBladeCombatConfig };
-export type { BladeMoveTuning };
-
-export function getBladeMoveTuning(layerId: string): BladeMoveTuning {
-  return getBladeCombatConfig(layerId).moveTuning;
-}
 
 export function getBladeMoveSet(layerId: string): BladeComboMove[] {
   return getBladeCombatConfig(layerId).moves;
