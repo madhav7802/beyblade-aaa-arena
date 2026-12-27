@@ -1999,6 +1999,21 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             stepOut.perfectDodgeEvents.forEach((pe) => {
               slowMoTimer = Math.max(slowMoTimer, pe.slowMoSec);
               showSlowMoBadge("PERFECT DODGE · FREE COUNTER [X]!", 650);
+              const peActor = pe.owner === "p1" ? sim.p1 : sim.p2;
+              const peLayer = getLayerById(peActor.build.layerId);
+              announceCutsceneRef.current({
+                owner: pe.owner,
+                badgeLabel: `${pe.owner === "p1" ? "PLAYER 1" : "ENEMY"} · PERFECT DODGE`,
+                ownerName: pe.owner === "p1" ? p1NameRef.current : p2NameRef.current,
+                bladeName: peActor.build.name || peLayer.name,
+                elementLabel: peLayer.elementLabel ?? peLayer.subtitle,
+                specialName: "EVASIVE COUNTER READY",
+                abilityName: "FREE DASH",
+                abilityDesc: "0.4s Slow-Mo + Free Counter [X]",
+                accentColor: peActor.build.customColours?.emissive ?? peLayer.emissiveColor,
+                durationMs: 1200,
+                priority: true,
+              });
               const wave = allocSlot(wavePool);
               wave.active = true;
               wave.mesh.visible = true;
@@ -2049,26 +2064,35 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               const actor = ct.owner === "p1" ? sim.p1 : sim.p2;
               const actorLayer = getLayerById(actor.build.layerId);
               const actorOwnerName = ct.owner === "p1" ? p1NameRef.current : p2NameRef.current;
-              const hexNum = parseInt(ct.colorHex.replace("#", ""), 16) || 0x38bdf8;
+              const bladeTitle = actor.build.name || actorLayer.name;
+              const bladeTint = actor.build.customColours?.emissive ?? ct.colorHex;
+              const hexNum = parseInt(bladeTint.replace("#", ""), 16) || 0x38bdf8;
               sharedVfx.emitSpecialMove(actor.x, actor.y, actor.z, ct.kind, hexNum);
               if (ct.kind === "dash") {
                 triggerSpeedLines(420);
                 fovKickTimer = 0.18;
               } else if (ct.kind === "guard" || ct.kind === "feint") {
                 soundEngine.playJump();
-              } else {
+              }
+              if (ct.kind !== "guard") {
                 announceCutsceneRef.current({
                   owner: ct.owner,
-                  badgeLabel: `${ct.owner === "p1" ? "PLAYER 1" : "ENEMY"} · SPIRIT ULTIMATE`,
+                  badgeLabel:
+                    ct.kind === "special"
+                      ? `${ct.owner === "p1" ? "PLAYER 1" : "ENEMY"} · SPIRIT ULTIMATE`
+                      : ct.kind === "feint"
+                      ? `${ct.owner === "p1" ? "PLAYER 1" : "ENEMY"} · FEINT`
+                      : `${ct.owner === "p1" ? "PLAYER 1" : "ENEMY"} · DASH`,
                   ownerName: actorOwnerName,
-                  bladeName: actorLayer.name,
+                  bladeName: bladeTitle,
                   elementLabel: actorLayer.elementLabel ?? actorLayer.subtitle,
                   specialName: ct.moveName.toUpperCase(),
-                  abilityName: "100 SPIRIT",
+                  abilityName: ct.kind === "special" ? "100 SPIRIT" : "MOVE",
                   abilityDesc: ct.shortEffect,
                   image: actorLayer.cutsceneImage,
-                  accentColor: ct.colorHex,
-                  durationMs: 1100,
+                  accentColor: bladeTint,
+                  durationMs: BATTLE_CONFIG.hud.bannerDurationMs,
+                  priority: ct.kind === "special",
                 });
               }
             }
