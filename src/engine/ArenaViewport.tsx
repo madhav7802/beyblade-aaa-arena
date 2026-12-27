@@ -470,6 +470,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     p1ComboMove: ComboMoveKind | null;
     p2Action: TopActionType | null;
     p2BackHeld: boolean;
+    p2DodgeDir: { x: number; z: number } | null;
     p2Jump: boolean;
     p2ComboMove: ComboMoveKind | null;
   }>({
@@ -480,6 +481,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     p1ComboMove: null,
     p2Action: null,
     p2BackHeld: false,
+    p2DodgeDir: null,
     p2Jump: false,
     p2ComboMove: null,
   });
@@ -1469,6 +1471,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     let lastVertTapCode = "";
     let lastVertTapMs = 0;
     let lastSpaceJumpMs = 0;
+    let lastXPressMs = 0;
+    let lastWasdTapCode = "";
+    let lastWasdTapMs = 0;
 
     const getTapAxes = (code: string, allowWasd: boolean): [number, number] | null => {
       if (code === "ArrowLeft" || (allowWasd && code === "KeyA")) return [-1, 0];
@@ -1513,6 +1518,13 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         const nowMs = performance.now();
         const tapAxes = getTapAxes(e.code, allowWasd);
         if (tapAxes) {
+          if (nowMs - lastXPressMs <= 130) {
+            // Forgiving X-then-Arrow timing: holding/pressing Arrow right after X also triggers 360° Dodge!
+            const [hx, hz] = getHeldMoveAxes(allowWasd);
+            const [wx, wz] = toCameraWorldMove(hx || tapAxes[0], hz || tapAxes[1]);
+            pendingActionsRef.current.p1DodgeDir = { x: wx, z: wz };
+            lastXPressMs = 0;
+          }
           if (lastArrowTapCode === e.code && nowMs - lastArrowTapMs <= 270) {
             const [wx, wz] = toCameraWorldMove(tapAxes[0], tapAxes[1]);
             pendingActionsRef.current.p1DodgeDir = { x: wx, z: wz };
@@ -1543,11 +1555,13 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
 
         const sim = simRef.current;
         if (e.code === "KeyX") {
+          lastXPressMs = nowMs;
           const [hx, hz] = getHeldMoveAxes(allowWasd);
           if (hx !== 0 || hz !== 0) {
             // X + held Arrow/WASD -> Reliable 360° Dodge in exact held direction!
             const [wx, wz] = toCameraWorldMove(hx, hz);
             pendingActionsRef.current.p1DodgeDir = { x: wx, z: wz };
+            lastXPressMs = 0;
           } else if (sim && sim.p1.targetLockWindowTimer > 0) {
             pendingActionsRef.current.p1ComboMove = "target_lock_finisher";
           } else {
@@ -1581,7 +1595,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           pendingActionsRef.current.p1ComboMove = "zigzag_blitz";
         } else if (e.code === "Digit2" || e.code === "KeyB") {
           pendingActionsRef.current.p1ComboMove = "signature_art";
-        } else if (e.code === "Digit3" || e.code === "KeyT") {
+        } else if (e.code === "Digit3" || (allowWasd && e.code === "KeyT")) {
           pendingActionsRef.current.p1ComboMove =
             sim && sim.p1.targetLockWindowTimer > 0 ? "target_lock_finisher" : "aerial_intercept";
         } else if (e.code === "KeyQ") {
@@ -1597,12 +1611,52 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       }
 
       if (p2ModeRef.current === "local_p2" && phaseRef.current === "battling" && !e.repeat) {
-        if (e.code === "KeyG") pendingActionsRef.current.p2Action = "dash";
+        const nowMs2 = performance.now();
+        const wasdAxes: [number, number] | null =
+          e.code === "KeyA" ? [-1, 0] : e.code === "KeyD" ? [1, 0] : e.code === "KeyW" ? [0, -1] : e.code === "KeyS" ? [0, 1] : null;
+        if (wasdAxes) {
+          if (lastWasdTapCode === e.code && nowMs2 - lastWasdTapMs <= 270) {
+            const [wx2, wz2] = toCameraWorldMove(wasdAxes[0], wasdAxes[1]);
+            pendingActionsRef.current.p2DodgeDir = { x: wx2, z: wz2 };
+            lastWasdTapCode = "";
+            lastWasdTapMs = 0;
+          } else {
+            lastWasdTapCode = e.code;
+            lastWasdTapMs = nowMs2;
+          }
+        }
+        if (e.code === "KeyY") {
+          const p2hx = (keys.has("KeyD") ? 1 : 0) - (keys.has("KeyA") ? 1 : 0);
+          const p2hz = (keys.has("KeyS") ? 1 : 0) - (keys.has("KeyW") ? 1 : 0);
+          if (p2hx !== 0 || p2hz !== 0) {
+            const [wx2, wz2] = toCameraWorldMove(p2hx, p2hz);
+            pendingActionsRef.current.p2DodgeDir = { x: wx2, z: wz2 };
+          } else {
+            pendingActionsRef.current.p2Action = "dash";
+          }
+        }
+        if (e.code === "KeyG") {
+          const sim2 = simRef.current;
+          if (sim2 && sim2.p2.targetLockWindowTimer > 0) {
+            pendingActionsRef.current.p2ComboMove = "target_lock_finisher";
+          } else {
+            pendingActionsRef.current.p2Action = "dash";
+          }
+        }
         if (e.code === "KeyF") {
           pendingActionsRef.current.p2Action = "guard";
           pendingActionsRef.current.p2BackHeld = keys.has("KeyS");
         }
         if (e.code === "KeyT") pendingActionsRef.current.p2Jump = true;
+        if (e.code === "KeyU") {
+          const sim2 = simRef.current;
+          if (sim2 && (sim2.p2.counterLockWindowTimer > 0 || sim2.p2.freeCounterTimer > 0)) {
+            pendingActionsRef.current.p2ComboMove = "counter_lock_intercept";
+          } else {
+            pendingActionsRef.current.p2ComboMove =
+              sim2 && sim2.p2.targetLockWindowTimer > 0 ? "target_lock_finisher" : "aerial_intercept";
+          }
+        }
         if (e.code === "KeyR") pendingActionsRef.current.p2Action = "special";
       }
     };
@@ -2098,6 +2152,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               pendingActionsRef.current.p2BackHeld ||
               pendingActionsRef.current.p2Action === "feint" ||
               keys.has("KeyS"),
+            dodgeDir: pendingActionsRef.current.p2DodgeDir,
             jump: pendingActionsRef.current.p2Jump,
             comboMove: pendingActionsRef.current.p2ComboMove,
             sharpControl: true,
@@ -2148,6 +2203,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               pendingActionsRef.current.p1ComboMove = null;
               pendingActionsRef.current.p2Action = null;
               pendingActionsRef.current.p2BackHeld = false;
+              pendingActionsRef.current.p2DodgeDir = null;
               pendingActionsRef.current.p2Jump = false;
               pendingActionsRef.current.p2ComboMove = null;
             }
@@ -3875,7 +3931,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               <span className="inline-block skew-x-10">3 · 2 · 1 · LET IT RIP!</span>
             </button>
             <span className="text-[10px] font-mono-tech text-slate-300 bg-slate-950/90 px-3 py-0.5 rounded-full border border-slate-800">
-              {p2Mode === "local_p2" ? "ARROWS Move" : "ARROWS / WASD Move"} · X+Move 360° Dodge (10 SP) · Z Dash (25 SP) · C Guard (+Back Feint) · SPACE Jump (+Z Meteor) · 1/2/3/Q Arts · E+Move Pattern{p2Mode === "local_p2" ? " | P2: WASD Move · G Dash · F Guard/Feint · T Jump · R Ult" : ""}
+              {p2Mode === "local_p2" ? "ARROWS Move" : "ARROWS / WASD Move"} · X+Move 360° Dodge (10 SP) · Z Dash (25 SP) · C Guard (+Back Feint) · SPACE Jump (+Z Meteor) · 1/2/3/Q Arts · E+Move Pattern{p2Mode === "local_p2" ? " | P2: WASD Move · Y+WASD Dodge · G Dash · F Guard/Feint · T Jump · U Counter/Lock · R Ult" : ""}
             </span>
           </div>
 

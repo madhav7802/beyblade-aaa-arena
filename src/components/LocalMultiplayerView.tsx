@@ -29,8 +29,8 @@ export const LocalMultiplayerView: React.FC<LocalMultiplayerViewProps> = ({
               Local 2-Player Versus
             </h3>
             <div className="text-[11px] text-slate-400">
-              P1: <span className="text-cyan-300 font-semibold">Arrows + Space (Jump) + X (Dash) + E</span> · P2:{" "}
-              <span className="text-rose-300 font-semibold">WASD + F (Jump) + G (Dash) + R</span>
+              P1: <span className="text-cyan-300 font-semibold">Arrows · X+Arrow Dodge · Z Dash · C Guard · Space Jump · E</span> · P2:{" "}
+              <span className="text-rose-300 font-semibold">WASD · Y+WASD Dodge · G Dash · F Guard · T Jump · U Counter · R</span>
             </div>
           </div>
         </div>

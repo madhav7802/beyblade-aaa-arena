@@ -160,7 +160,7 @@ export function App() {
       id: "local_pvp",
       title: "Local Multiplayer",
       subtitle: "2P Shared Keyboard",
-      desc: "Simultaneous P1 (Arrows+Space+X+E) vs P2 (WASD+F+G+R) head-to-head arena clash.",
+      desc: "Simultaneous P1 (Arrows+Z/X/C+Space+E) vs P2 (WASD+F/G/Y+T+R) head-to-head arena clash.",
       accent: "from-rose-500/20 to-pink-600/10 border-rose-500/40",
       icon: Users,
     },

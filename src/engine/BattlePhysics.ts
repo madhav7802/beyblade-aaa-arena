@@ -772,7 +772,7 @@ export function stepSimulation(
       b.spirit = Math.min(100, b.spirit + 3.5 * dt * b.stats.ultimateChargeRate);
     }
     b.specialBuffTimer = Math.max(0, b.specialBuffTimer - dt);
-    b.dodgeCooldownTimer = Math.max(0, b.dodgeCooldownTimer - dt);
+    b.dodgeCooldownTimer = Math.max(0, b.dodgeCooldownTimer - dt * (b.freeCounterTimer > 0 ? 1.5 : 1.0));
     b.dodgeBufferedTimer = Math.max(0, b.dodgeBufferedTimer - dt);
     b.invincibleTimer = Math.max(0, b.invincibleTimer - dt);
     b.freeCounterTimer = Math.max(0, b.freeCounterTimer - dt);
