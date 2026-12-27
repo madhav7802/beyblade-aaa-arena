@@ -1,0 +1,78 @@
+/* Spirit Blade Design Tokens — Colours, Typography, Spacing, Skew & Transitions */
+:root {
+  /* Core Brand Palette */
+  --sb-navy-deep: #040816;
+  --sb-navy: #091128;
+  --sb-panel: rgba(9, 17, 40, 0.82);
+  --sb-panel-strong: rgba(5, 10, 24, 0.94);
+
+  /* Cyan & Violet Accents */
+  --sb-cyan: #22d3ee;
+  --sb-violet: #8b5cf6;
+  --sb-indigo: #6366f1;
+  --sb-amber: #f59e0b;
+  --sb-border-neon: rgba(34, 211, 238, 0.32);
+  --sb-border-violet: rgba(139, 92, 246, 0.36);
+
+  /* Gradients & Glows */
+  --sb-gradient-brand: linear-gradient(105deg, #22d3ee 0%, #6366f1 55%, #a855f7 100%);
+  --sb-gradient-surface: linear-gradient(145deg, rgba(11, 21, 46, 0.86) 0%, rgba(5, 10, 24, 0.94) 100%);
+  --sb-glow-cyan: 0 0 28px rgba(34, 211, 238, 0.36);
+  --sb-glow-violet: 0 0 32px rgba(139, 92, 246, 0.32);
+
+  /* Typography */
+  --sb-font-display: "Chakra Petch", system-ui, sans-serif;
+  --sb-font-sans: "Inter", system-ui, -apple-system, sans-serif;
+  --sb-font-mono: "JetBrains Mono", monospace;
+
+  /* Geometry & Motion */
+  --sb-skew: -12deg;
+  --sb-unskew: 12deg;
+  --sb-wipe-ms: 300ms;
+
+  /* Spacing Scale */
+  --sb-space-page: 1.5rem;
+  --sb-space-card: 1.25rem;
+  --sb-space-gap: 1rem;
+}
+
+.sb-heading {
+  font-family: var(--sb-font-display);
+  font-style: italic;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: -0.02em;
+}
+
+.sb-slant {
+  transform: skewX(var(--sb-skew));
+}
+
+.sb-slant > * {
+  transform: skewX(var(--sb-unskew));
+}
+
+.sb-glass {
+  background: var(--sb-gradient-surface);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+@keyframes sbSlashWipe {
+  0% {
+    transform: translateX(-110%) skewX(-12deg);
+    opacity: 0.95;
+  }
+  45% {
+    transform: translateX(0%) skewX(-12deg);
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(115%) skewX(-12deg);
+    opacity: 0;
+  }
+}
+
+.animate-sb-wipe {
+  animation: sbSlashWipe var(--sb-wipe-ms) cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}

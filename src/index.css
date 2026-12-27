@@ -1,9 +1,10 @@
 @import "tailwindcss";
+@import "./styles/tokens.css";
 
 @theme {
-  --font-display: "Chakra Petch", system-ui, sans-serif;
-  --font-sans: "Inter", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", monospace;
+  --font-display: var(--sb-font-display);
+  --font-sans: var(--sb-font-sans);
+  --font-mono: var(--sb-font-mono);
 }
 
 @layer base {
@@ -11,8 +12,8 @@
   body,
   #root {
     min-height: 100%;
-    font-family: var(--font-sans);
-    background-color: #03060f;
+    font-family: var(--sb-font-sans);
+    background-color: var(--sb-navy-deep);
     color: #f1f5f9;
   }
 }

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import {
   CareerOpponent,
   CareerSaveData,
@@ -16,6 +16,14 @@ import {
 import { bladeConfigToBuild, buildToBladeConfig } from "@/schema/bladeConfig";
 import { isFeatureEnabled } from "@/config/featureFlags";
 import { soundEngine } from "@/audio/SoundEngine";
+import {
+  AppRoute,
+  pathToRoute,
+  resolveGuardedRoute,
+  routeToPath,
+  shouldHideMainMenu,
+} from "@/router/routes";
+import { LandingPage } from "@/components/pages/LandingPage";
 import { GarageView } from "@/components/GarageView";
 import { QuickBattleView } from "@/components/QuickBattleView";
 import { CareerModeView } from "@/components/CareerModeView";
@@ -47,14 +55,59 @@ import {
 const LazyForgeView = lazy(() => import("@/components/ForgeView"));
 const LazySpiritOracleView = lazy(() => import("@/components/SpiritOracleView"));
 
-type ScreenId = "home" | "workshop" | "forge" | "oracle" | GameMode;
-
 export function App() {
   if (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("beastCheck") === "1") {
     return <BeastCheckView />;
   }
   const [save, setSave] = useState<CareerSaveData>(() => loadSaveData());
-  const [screen, setScreen] = useState<ScreenId>("home");
+  const [selectedTopReady] = useState<boolean>(true);
+  const [selectedArenaReady] = useState<boolean>(false);
+  const [route, setRoute] = useState<AppRoute>(() =>
+    typeof window !== "undefined"
+      ? resolveGuardedRoute(pathToRoute(window.location.pathname), true, false)
+      : "landing"
+  );
+  const [wipeKey, setWipeKey] = useState<number>(0);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const expectedPath = routeToPath(route);
+    if (window.location.pathname !== expectedPath) {
+      window.history.replaceState({ route }, "", expectedPath);
+    }
+  }, [route]);
+
+  const navigate = useCallback(
+    (target: AppRoute) => {
+      const resolved = resolveGuardedRoute(target, selectedTopReady, selectedArenaReady);
+      if (resolved === route) return;
+      const nextPath = routeToPath(resolved);
+      if (typeof window !== "undefined" && window.location.pathname !== nextPath) {
+        window.history.pushState({ route: resolved }, "", nextPath);
+      }
+      setWipeKey((k) => k + 1);
+      window.setTimeout(() => {
+        setRoute(resolved);
+      }, 135);
+    },
+    [route, selectedTopReady, selectedArenaReady]
+  );
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = resolveGuardedRoute(
+        pathToRoute(window.location.pathname),
+        selectedTopReady,
+        selectedArenaReady
+      );
+      setWipeKey((k) => k + 1);
+      setRoute(next);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [selectedTopReady, selectedArenaReady]);
+
+  const setScreen = navigate;
 
   useEffect(() => {
     persistSaveData(save);
@@ -108,20 +161,20 @@ export function App() {
   const p1Layer = getLayerById(battleBuild.layerId);
 
   const navModes: Array<{
-    id: ScreenId;
+    id: AppRoute;
     label: string;
     icon: React.ComponentType<{ className?: string }>;
   }> = [
-    { id: "home", label: "Hub", icon: Home },
+    { id: "hub", label: "Hub", icon: Home },
     { id: "quick", label: "Quick Battle", icon: Swords },
     { id: "career", label: "Career", icon: Crown },
     { id: "tournament", label: "Tournament", icon: Trophy },
     { id: "local_pvp", label: "Local 2P", icon: Users },
     { id: "online_pvp", label: "Online PvP", icon: Globe },
     { id: "practice", label: "Practice", icon: Cpu },
-    { id: "workshop", label: "Workshop", icon: Wrench },
-    ...(forgeEnabled ? [{ id: "forge" as ScreenId, label: "THE FORGE", icon: Hammer }] : []),
-    ...(oracleEnabled ? [{ id: "oracle" as ScreenId, label: "SPIRIT", icon: Sparkles }] : []),
+    { id: "garage", label: "Garage", icon: Wrench },
+    ...(forgeEnabled ? [{ id: "forge" as AppRoute, label: "THE FORGE", icon: Hammer }] : []),
+    ...(oracleEnabled ? [{ id: "oracle" as AppRoute, label: "SPIRIT", icon: Sparkles }] : []),
   ];
 
   const modeCards: Array<{
@@ -182,50 +235,77 @@ export function App() {
     },
   ];
 
-  return (
-    <div className="min-h-screen bg-[#03060f] bg-cyber-grid text-slate-100 flex flex-col">
-      {/* Sleek Anime Tournament Header */}
-      <header className="sticky top-0 z-40 border-b border-cyan-500/20 bg-slate-950/95">
-        <div className="max-w-7xl mx-auto px-4 py-2 flex flex-wrap items-center justify-between gap-3">
-          {/* Brand Logo */}
-          <button
-            onClick={() => setScreen("home")}
-            className="flex items-center gap-2.5 text-left cursor-pointer group"
-          >
-            <div className="w-8 h-8 -skew-x-6 rounded-lg bg-gradient-to-br from-cyan-400 to-blue-600 flex items-center justify-center shadow-[0_0_16px_rgba(34,211,238,0.4)] group-hover:scale-105 transition">
-              <Flame className="w-4 h-4 text-slate-950 skew-x-6" />
-            </div>
-            <div>
-              <div className="font-display font-black text-sm tracking-wider text-white leading-none italic">
-                HYPER BLADE <span className="text-cyan-400">ZERO</span>
-              </div>
-              <div className="text-[9px] tracking-[0.22em] uppercase text-slate-400 mt-0.5">
-                Pro Arena Circuit
-              </div>
-            </div>
-          </button>
+  const screen = route;
+  const hideMenu = shouldHideMainMenu(route);
 
-          {/* Compact Segmented Nav Strip */}
-          <nav className="flex flex-wrap items-center gap-1 bg-slate-900/80 border border-slate-800/90 rounded-xl p-1">
-            {navModes.map((m) => {
-              const Icon = m.icon;
-              const active = screen === m.id;
-              return (
+  return (
+    <div className="min-h-screen bg-[color:var(--sb-navy-deep)] bg-cyber-grid text-slate-100 flex flex-col">
+      {/* 300ms Cyan-Violet Slash-Wipe Route Transition */}
+      {wipeKey > 0 && (
+        <div key={wipeKey} aria-hidden="true" className="pointer-events-none fixed inset-0 z-50 overflow-hidden">
+          <div className="animate-sb-wipe absolute inset-y-0 -left-12 w-[125%] bg-[image:var(--sb-gradient-brand)] shadow-[0_0_50px_rgba(34,211,238,0.6)]" />
+        </div>
+      )}
+
+      {route === "landing" ? (
+        <LandingPage
+          save={battleSave}
+          activeLayer={p1Layer}
+          activeBuildName={battleBuild.name}
+          activeStats={p1Physics}
+          onToggleSfx={() =>
+            setSave((s) => ({ ...s, audio: { ...s.audio, sfxEnabled: !s.audio.sfxEnabled } }))
+          }
+          onToggleBgm={() =>
+            setSave((s) => ({ ...s, audio: { ...s.audio, bgmEnabled: !s.audio.bgmEnabled } }))
+          }
+          onEnterArena={() => navigate("hub")}
+        />
+      ) : (
+        <>
+          {/* Shared Spirit Blade Header (hidden on Landing, Launch, and Battle) */}
+          {!hideMenu && (
+            <header className="sticky top-0 z-40 border-b border-[color:var(--sb-border-neon)] bg-[color:var(--sb-navy-deep)]/95 backdrop-blur-md">
+              <div className="max-w-7xl mx-auto px-4 py-2 flex flex-wrap items-center justify-between gap-3">
+                {/* Brand Logo */}
                 <button
-                  key={m.id}
-                  onClick={() => setScreen(m.id)}
-                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-display font-bold uppercase tracking-wider flex items-center gap-1.5 transition cursor-pointer ${
-                    active
-                      ? "bg-cyan-400 text-slate-950 shadow-[0_0_14px_rgba(34,211,238,0.45)]"
-                      : "text-slate-400 hover:bg-slate-800/80 hover:text-white"
-                  }`}
+                  onClick={() => navigate("landing")}
+                  className="flex items-center gap-2.5 text-left cursor-pointer group"
                 >
-                  <Icon className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">{m.label}</span>
+                  <div className="w-8 h-8 sb-slant rounded-lg bg-[image:var(--sb-gradient-brand)] flex items-center justify-center shadow-[var(--sb-glow-cyan)] group-hover:scale-105 transition">
+                    <Flame className="w-4 h-4 text-slate-950" />
+                  </div>
+                  <div>
+                    <div className="sb-heading text-sm text-white leading-none">
+                      SPIRIT <span className="text-[color:var(--sb-cyan)]">BLADE</span>
+                    </div>
+                    <div className="text-[9px] tracking-[0.22em] uppercase text-cyan-300/75 mt-0.5">
+                      Arena Circuit
+                    </div>
+                  </div>
                 </button>
-              );
-            })}
-          </nav>
+
+                {/* Compact Segmented Nav Strip */}
+                <nav className="flex flex-wrap items-center gap-1 bg-[color:var(--sb-navy)]/85 border border-slate-800/90 rounded-xl p-1">
+                  {navModes.map((m) => {
+                    const Icon = m.icon;
+                    const active = screen === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        onClick={() => setScreen(m.id)}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-display font-bold uppercase tracking-wider flex items-center gap-1.5 transition cursor-pointer ${
+                          active
+                            ? "bg-[image:var(--sb-gradient-brand)] text-slate-950 shadow-[0_0_14px_rgba(34,211,238,0.45)]"
+                            : "text-slate-400 hover:bg-slate-800/80 hover:text-white"
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">{m.label}</span>
+                      </button>
+                    );
+                  })}
+                </nav>
 
           {/* Compact Blader Status & Audio */}
           <div className="flex items-center gap-1.5 text-[11px]">
@@ -266,10 +346,11 @@ export function App() {
           </div>
         </div>
       </header>
+          )}
 
       {/* Main Content Stage */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-4">
-        {screen === "home" && (
+        {screen === "hub" && (
           <div className="space-y-5">
             {/* Hero Active Blade Spotlight */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 hud-chamfer bg-gradient-to-br from-slate-900/95 via-slate-950 to-cyan-950/25 border border-cyan-500/25 p-5 shadow-2xl">
@@ -315,11 +396,11 @@ export function App() {
 
                   <div className="flex gap-2">
                     <button
-                      onClick={() => setScreen("workshop")}
+                      onClick={() => setScreen("garage")}
                       className="px-3.5 py-2 -skew-x-6 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white font-display font-bold text-xs uppercase flex items-center gap-1.5 cursor-pointer transition"
                     >
                       <Wrench className="w-3.5 h-3.5 text-cyan-400 skew-x-6" />
-                      <span className="skew-x-6">Workshop</span>
+                      <span className="skew-x-6">Garage</span>
                     </button>
                     <button
                       onClick={() => setScreen("quick")}
@@ -384,7 +465,7 @@ export function App() {
           </div>
         )}
 
-        {screen === "workshop" && (
+        {screen === "garage" && (
           <GarageView
             save={battleSave}
             onUpdateSave={(next) =>
@@ -487,7 +568,40 @@ export function App() {
         )}
 
         {screen === "practice" && <PracticeArenaView save={battleSave} />}
+
+        {(screen === "arena" || screen === "launch" || screen === "results") && (
+          <div className="hud-chamfer sb-glass border border-[color:var(--sb-border-neon)] p-8 text-center space-y-4">
+            <h2 className="sb-heading text-2xl text-white">
+              {screen === "arena"
+                ? "Stadium Arena Select"
+                : screen === "launch"
+                ? "Launch Setup"
+                : "Match Results"}
+            </h2>
+            <p className="text-xs text-slate-300 max-w-md mx-auto">
+              Choose your game mode from the Hub or head to Garage while this dedicated step page is queued next.
+            </p>
+            <div className="flex justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => navigate("hub")}
+                className="sb-slant sb-heading px-5 py-2 bg-[image:var(--sb-gradient-brand)] text-slate-950 text-xs cursor-pointer"
+              >
+                <span className="inline-block">Return to Hub</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate("quick")}
+                className="sb-slant sb-heading px-5 py-2 bg-[color:var(--sb-navy)] border border-[color:var(--sb-border-neon)] text-cyan-200 text-xs cursor-pointer"
+              >
+                <span className="inline-block">Quick Battle</span>
+              </button>
+            </div>
+          </div>
+        )}
       </main>
+        </>
+      )}
     </div>
   );
 }
