@@ -768,6 +768,65 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const p1ShieldSphere = createShieldSphere(p1Build.customColours?.emissive ?? p1LayerInfoInit.emissiveColor);
     const p2ShieldSphere = createShieldSphere(p2Build.customColours?.emissive ?? p2LayerInfoInit.emissiveColor);
 
+    // Pre-allocated Awakening Sequence FX: Light Orb Charge, Fresnel Energy Pillar & Comet Strike Orb
+    const awakenOrbGeo = new THREE.SphereGeometry(0.42, 20, 16);
+    const awakenOrbMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const awakenLightOrb = new THREE.Mesh(awakenOrbGeo, awakenOrbMat);
+    awakenLightOrb.visible = false;
+    scene.add(awakenLightOrb);
+
+    const awakenPillarGeo = new THREE.CylinderGeometry(0.52, 0.96, 4.8, 24, 1, true);
+    const awakenPillarMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(0x38bdf8) },
+        uIntensity: { value: 0.0 },
+        uTime: { value: 0.0 },
+      },
+      transparent: true,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        uniform float uIntensity;
+        uniform float uTime;
+        varying vec2 vUv;
+        void main() {
+          float vert = smoothstep(0.0, 0.14, vUv.y) * smoothstep(1.0, 0.30, vUv.y);
+          float ribs = 0.7 + 0.3 * sin(vUv.x * 37.7 + uTime * 9.0);
+          float alpha = vert * ribs * uIntensity * 0.38;
+          gl_FragColor = vec4(uColor, clamp(alpha, 0.0, 0.42));
+        }
+      `,
+    });
+    const awakenPillar = new THREE.Mesh(awakenPillarGeo, awakenPillarMat);
+    awakenPillar.visible = false;
+    scene.add(awakenPillar);
+
+    const awakenStrikeOrbMat = new THREE.MeshBasicMaterial({
+      color: 0xff5a1f,
+      transparent: true,
+      opacity: 0.56,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const awakenStrikeOrb = new THREE.Mesh(awakenOrbGeo, awakenStrikeOrbMat);
+    awakenStrikeOrb.visible = false;
+    scene.add(awakenStrikeOrb);
+
     // Volumetric 3D Tapered Ribbon Energy Trails (Zero-allocation vertex buffer updates)
     const TRAIL_SEGMENTS = 26;
     const createRibbonTrail = (hex: string) => {
@@ -1524,6 +1583,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       counterRingMesh.visible = false;
       p1ShieldSphere.visible = false;
       p2ShieldSphere.visible = false;
+      awakenLightOrb.visible = false;
+      awakenPillar.visible = false;
+      awakenStrikeOrb.visible = false;
       setSpinFinishBanner(null);
       fpsFrames = 0;
       fpsAccum = 0;
@@ -2146,13 +2208,24 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         summonCircle.group.position.set(actorBlade.x, dishY, actorBlade.z);
 
         if (at < chargeEnd) {
-          // Stage 1: CHARGE (0.0 - 0.4s) — Smooth ease into ultra-slow, dim to 40%, rune circle charges
+          // Stage 1: LIGHT ORB CHARGE + ENERGY PILLAR + ARENA BLACKOUT (0.0 - 0.4s)
           const p = smooth01(at / chargeEnd);
           awakenTimeScaleOverride = 0.08;
           arenaDarkenFactor = 1.0 - p * (1.0 - BATTLE_CONFIG.flash.clashDimFactor);
           topGlowBoost = 1.0 + p * 0.85;
           summonCircle.update(now * 0.001, 0.25 + p * 0.75, 0.25 + p * 0.75, 0.88);
           beastRig.group.visible = false;
+          awakenStrikeOrb.visible = false;
+          awakenLightOrb.visible = true;
+          awakenLightOrb.position.set(actorBlade.x, actorBlade.y + 0.34, actorBlade.z);
+          awakenLightOrb.scale.setScalar(0.35 + p * 1.15);
+          awakenOrbMat.color.setHex(theme.emissiveHex);
+          awakenOrbMat.opacity = 0.35 + p * 0.45;
+          awakenPillar.visible = true;
+          awakenPillar.position.set(actorBlade.x, dishY + 2.4, actorBlade.z);
+          awakenPillarMat.uniforms["uColor"].value.setHex(theme.emissiveHex);
+          awakenPillarMat.uniforms["uIntensity"].value = 0.3 + p * 0.7;
+          awakenPillarMat.uniforms["uTime"].value = now * 0.001;
 
           awakenSeq.chargeParticleAccum += rawDt;
           if (awakenSeq.chargeParticleAccum >= 0.08) {
@@ -2168,13 +2241,42 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             );
           }
         } else if (at < riseEnd) {
-          // Stage 2: RISE BEHIND TOP (0.4 - 1.4s) — Recognisable Beast rises BEHIND its spinning top
+          // Stage 2: RISE BEHIND TOP + ENERGY PILLAR + SIDE LIGHTNING (0.4 - 1.4s)
           const rawP = (at - chargeEnd) / BATTLE_CONFIG.awakening.riseSec;
           const easeOut = 1 - Math.pow(1 - rawP, 3);
           awakenTimeScaleOverride = 0.05;
           arenaDarkenFactor = BATTLE_CONFIG.flash.clashDimFactor;
           topGlowBoost = 1.85;
           summonCircle.update(now * 0.001, 1.0, 1.0, 0.92);
+          awakenLightOrb.visible = rawP < 0.35;
+          if (awakenLightOrb.visible) {
+            awakenLightOrb.position.set(actorBlade.x, actorBlade.y + 0.36 + rawP * 2.2, actorBlade.z);
+            awakenLightOrb.scale.setScalar(Math.max(0.2, 1.45 - rawP * 2.5));
+          }
+          awakenPillar.visible = true;
+          awakenPillar.position.set(behindX, dishY + 2.4, behindZ);
+          awakenPillarMat.uniforms["uColor"].value.setHex(theme.emissiveHex);
+          awakenPillarMat.uniforms["uIntensity"].value = 1.0 - rawP * 0.45;
+          awakenPillarMat.uniforms["uTime"].value = now * 0.001;
+          awakenStrikeOrb.visible = false;
+
+          awakenSeq.chargeParticleAccum += rawDt;
+          if (awakenSeq.chargeParticleAccum >= 0.14) {
+            awakenSeq.chargeParticleAccum = 0;
+            // Crackling flanking side lightning arcs along beast emergence
+            for (const side of [-1, 1]) {
+              const sAng = faceYaw + side * (Math.PI * 0.5);
+              spawnPoolParticle(
+                boltPool,
+                behindX + Math.cos(sAng) * 1.15,
+                actorBlade.y + 0.8 + easeOut * 1.2,
+                behindZ + Math.sin(sAng) * 1.15,
+                side < 0 ? theme.emissiveHex : theme.secondaryHex,
+                { rx: Math.random() * 0.7, ry: faceYaw, rz: side * 0.55, scale: 1.25, maxLife: 0.20, opacity: 0.9 }
+              );
+            }
+          }
+
           beastRig.group.visible = true;
           beastRig.group.position.set(behindX, actorBlade.y + 0.55 + easeOut * 1.45, behindZ);
           beastRig.group.rotation.set(0, faceYaw, 0);
@@ -2190,13 +2292,16 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             animTimeSec: rawP * 0.85,
           });
         } else if (at < roarEnd) {
-          // Stage 3: ROAR (1.4 - 1.8s) — Crisp beast roar behind top with colored rim flare
+          // Stage 3: ROAR (1.4 - 1.8s) — Crisp full-body beast roar behind top with side lightning flare
           const p = (at - riseEnd) / BATTLE_CONFIG.awakening.roarSec;
           const bell = Math.sin(p * Math.PI);
           awakenTimeScaleOverride = 0.06;
           arenaDarkenFactor = BATTLE_CONFIG.flash.clashDimFactor;
           topGlowBoost = 2.0;
           summonCircle.update(now * 0.001, 1.0, 1.0, 0.85);
+          awakenLightOrb.visible = false;
+          awakenPillar.visible = false;
+          awakenStrikeOrb.visible = false;
           beastRig.group.visible = true;
           beastRig.group.position.set(behindX, actorBlade.y + 2.00, behindZ);
           beastRig.group.rotation.set(-0.14 * bell, faceYaw, 0);
@@ -2242,13 +2347,20 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             wv.baseOpacity = 0.55;
           }
         } else if (at < strikeEnd) {
-          // Stage 4: DIVE STRIKE (1.8 - 2.3s) — Smooth ease back toward 1.0x as Beast dives into top & attacks
+          // Stage 4: DIVE FIRE-BALL STRIKE + CURVED SWOOSH (1.8 - 2.3s) — Smooth ease back to 1.0x
           const rawP = (at - roarEnd) / BATTLE_CONFIG.awakening.strikeSec;
           const p = smooth01(rawP);
           awakenTimeScaleOverride = 0.10 + p * 0.90;
           arenaDarkenFactor = BATTLE_CONFIG.flash.clashDimFactor + p * (1.0 - BATTLE_CONFIG.flash.clashDimFactor);
           topGlowBoost = 1.9 - p * 0.7;
           summonCircle.update(now * 0.001, 1.0, 0.75 * (1 - p), 0.6 * (1 - p));
+          awakenLightOrb.visible = false;
+          awakenPillar.visible = false;
+          awakenStrikeOrb.visible = true;
+          awakenStrikeOrb.position.set(actorBlade.x, actorBlade.y + 0.22, actorBlade.z);
+          awakenStrikeOrb.scale.setScalar(1.25 + Math.sin(rawP * Math.PI) * 0.55);
+          awakenStrikeOrbMat.color.setHex(theme.emissiveHex);
+          awakenStrikeOrbMat.opacity = 0.62 * (1 - p * 0.4);
           beastRig.group.visible = p < 0.95;
           beastRig.group.position.set(
             behindX * (1 - p) + actorBlade.x * p,
@@ -2270,6 +2382,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
 
           if (!awakenSeq.strikeFired && rawP >= 0.22) {
             awakenSeq.strikeFired = true;
+            emitBladeSignatureVfx(actorBlade);
             soundEngine.playDash();
             triggerSpeedLines(360);
             fovKickTimer = 0.18;
@@ -2281,6 +2394,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           arenaDarkenFactor = 0.94 + p * 0.06;
           topGlowBoost = 1.0;
           summonCircle.update(now * 0.001, 1.0, 0, 0);
+          awakenLightOrb.visible = false;
+          awakenPillar.visible = false;
+          awakenStrikeOrb.visible = false;
           beastRig.group.visible = false;
 
           if (!awakenSeq.aftermathFired) {
@@ -2306,6 +2422,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           sim.cinematicTimer = 0;
           sim.cinematicFocus = null;
           summonCircle.update(now * 0.001, 0, 0, 0);
+          awakenLightOrb.visible = false;
+          awakenPillar.visible = false;
+          awakenStrikeOrb.visible = false;
           p1AwakenBeast.group.visible = false;
           p2AwakenBeast.group.visible = false;
           rimCyan.color.setHex(0x38bdf8);
@@ -3781,6 +3900,11 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       shieldSphereGeo.dispose();
       (p1ShieldSphere.material as THREE.Material).dispose();
       (p2ShieldSphere.material as THREE.Material).dispose();
+      awakenOrbGeo.dispose();
+      awakenOrbMat.dispose();
+      awakenPillarGeo.dispose();
+      awakenPillarMat.dispose();
+      awakenStrikeOrbMat.dispose();
       afterimagePass.dispose();
       ue5GradePass.dispose();
       renderer.dispose();
