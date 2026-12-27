@@ -1,8 +1,9 @@
 import { BladeComboMove, SpecialMoveType } from "@/types/game";
 
 export type TopActionState = "idle" | "windup" | "active" | "recover" | "stunned";
-export type TopActionType = "dash" | "guard" | "feint" | "special";
+export type TopActionType = "dash" | "guard" | "feint" | "dodge" | "special";
 export type ActionDirectionVariant = "neutral" | "forward" | "side" | "back";
+export type MovementPatternType = "orbit" | "flower" | "zigzag" | "figure_eight";
 
 export interface DashVariantConfig {
   label: string;
@@ -52,12 +53,25 @@ export interface BladeFeintConfig {
   rpmRestore: number;
 }
 
+export interface BladeDodgeConfig {
+  spiritCost: number;
+  activeSec: number;
+  cooldownSec: number;
+  impulse: number;
+  counterWindowSec: number;
+  counterDmgMult: number;
+}
+
 export interface BladeSpecialConfig {
   spiritCost: number;
   windupSec: number;
   activeSec: number;
   recoverSec: number;
   auraDurationSec: number;
+  movementPattern: MovementPatternType;
+  patternDurationSec: number;
+  patternSpeed: number;
+  patternRadiusScale: number;
   velScale: number;
   forwardImpulse: number;
   tangentImpulse: number;
@@ -111,7 +125,7 @@ export interface BladeVfxBurstProfile {
   sparkVySpread: number;
 }
 
-/** Per-blade canonical config data: passive, 3 actions (+ variants), awakening & VFX. */
+/** Per-blade canonical config data: passive, 3 actions (+ dodge/variants/pattern), awakening & VFX. */
 export interface BladeCombatConfig {
   id: string;
   specialType: SpecialMoveType;
@@ -121,6 +135,7 @@ export interface BladeCombatConfig {
     dash: BladeDashConfig;
     guard: BladeGuardConfig;
     feint: BladeFeintConfig;
+    dodge: BladeDodgeConfig;
     special: BladeSpecialConfig;
   };
   moves: BladeComboMove[];

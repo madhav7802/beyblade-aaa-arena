@@ -2168,3 +2168,79 @@ export function createBlade3DRig(
     dispose,
   };
 }
+
+const bladePortraitCache = new Map<string, string>();
+
+/** Renders & caches an isolated 3D hero portrait from a blade's own model on the shared WebGLRenderer. */
+export async function renderBladePortrait(
+  build: BladeBuild,
+  renderer: THREE.WebGLRenderer
+): Promise<string | null> {
+  if (typeof window === "undefined") return null;
+  const c = build.customColours;
+  const key = `${build.layerId}|${build.discId}|${build.tipId}|${c?.primary ?? ""}|${c?.secondary ?? ""}|${c?.emissive ?? ""}`;
+  const cached = bladePortraitCache.get(key);
+  if (cached) return cached;
+
+  await preloadAllBladeModels([build.layerId]);
+
+  const size = 160;
+  const rt = new THREE.WebGLRenderTarget(size, size, {
+    format: THREE.RGBAFormat,
+    type: THREE.UnsignedByteType,
+  });
+  const pScene = new THREE.Scene();
+  const pCam = new THREE.PerspectiveCamera(32, 1, 0.1, 20);
+  pCam.position.set(1.45, 1.32, 1.72);
+  pCam.lookAt(0, 0.14, 0);
+
+  const amb = new THREE.AmbientLight(0xffffff, 1.45);
+  const keyL = new THREE.DirectionalLight(0xffffff, 2.2);
+  keyL.position.set(2.5, 4.0, 2.5);
+  const layer = getLayerById(build.layerId);
+  const rimHex = parseInt((c?.emissive ?? layer.emissiveColor).replace("#", ""), 16) || 0x38bdf8;
+  const rimL = new THREE.PointLight(rimHex, 3.0, 8);
+  rimL.position.set(-1.8, 1.2, -1.6);
+  pScene.add(amb, keyL, rimL);
+
+  const rig = createBlade3DRig(build, undefined, build.customColours);
+  rig.contactShadow.visible = false;
+  rig.root.scale.setScalar(1.12);
+  rig.root.rotation.set(0.18, 0.65, -0.14);
+  pScene.add(rig.root);
+
+  // Flush async GLB attachment microtasks so the actual 3D GLB model renders cleanly
+  await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 16));
+
+  const prevTarget = renderer.getRenderTarget();
+  const prevClearAlpha = renderer.getClearAlpha();
+  renderer.setRenderTarget(rt);
+  renderer.setClearAlpha(0);
+  renderer.clear();
+  renderer.render(pScene, pCam);
+
+  const buf = new Uint8Array(size * size * 4);
+  renderer.readRenderTargetPixels(rt, 0, 0, size, size, buf);
+  renderer.setRenderTarget(prevTarget);
+  renderer.setClearAlpha(prevClearAlpha);
+
+  rig.dispose();
+  rt.dispose();
+
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  const imgData = ctx.createImageData(size, size);
+  for (let y = 0; y < size; y++) {
+    const srcRow = (size - 1 - y) * size * 4;
+    const dstRow = y * size * 4;
+    imgData.data.set(buf.subarray(srcRow, srcRow + size * 4), dstRow);
+  }
+  ctx.putImageData(imgData, 0, 0);
+  const url = canvas.toDataURL("image/png");
+  bladePortraitCache.set(key, url);
+  return url;
+}

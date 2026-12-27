@@ -14,13 +14,14 @@ import {
   BladeCombatConfig,
   BladeDashConfig,
   DashVariantConfig,
+  MovementPatternType,
   TopActionState,
   TopActionType,
 } from "@/config/blades/types";
 import { BATTLE_CONFIG } from "@/engine/battleConfig";
 import { ClashState, resolveClash, updateTilt } from "@/engine/clash.mjs";
 
-export type { ActionDirectionVariant, TopActionState, TopActionType };
+export type { ActionDirectionVariant, MovementPatternType, TopActionState, TopActionType };
 
 export interface ControlInput {
   moveX: number; // -1..1
@@ -29,6 +30,8 @@ export interface ControlInput {
   action?: "dash" | "guard" | "special" | null;
   /** True when holding Back relative to movement/opponent (turns Guard into Feint). */
   backHeld?: boolean;
+  /** Double-tap arrow vector for sidestep dodge (0.25s i-frames, 1s cooldown). */
+  dodgeDir?: { x: number; z: number } | null;
   /** Optional fallback fields for remote/legacy callers. */
   dash?: boolean;
   jump?: boolean;
@@ -36,6 +39,32 @@ export interface ControlInput {
   dashAimX?: number;
   dashAimZ?: number;
   sharpControl?: boolean;
+}
+
+export interface DodgeTriggerEvent {
+  owner: "p1" | "p2";
+  x: number;
+  y: number;
+  z: number;
+  colorHex: string;
+}
+
+export interface PerfectDodgeEvent {
+  owner: "p1" | "p2";
+  x: number;
+  y: number;
+  z: number;
+  slowMoSec: number;
+}
+
+export interface TurnStreakEvent {
+  owner: "p1" | "p2";
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vz: number;
+  colorHex: string;
 }
 
 export interface ComboTriggerEvent {
@@ -96,11 +125,27 @@ export interface BladeState {
   activeAction: TopActionType | null;
   actionVariant: ActionDirectionVariant;
   actionApplied: boolean;
-  bufferedAction: TopActionType | null;
+  bufferedAction: "dash" | "guard" | "feint" | "special" | null;
   bufferedBackHeld: boolean;
   bufferedTimer: number;
   spirit: number;
   specialBuffTimer: number;
+
+  // Dodge i-frames, Perfect-Dodge free counter & Special Movement Patterns
+  dodgeCooldownTimer: number;
+  invincibleTimer: number;
+  freeCounterTimer: number;
+  perfectDodgeConsumed: boolean;
+  dodgeDirX: number;
+  dodgeDirZ: number;
+  patternType: MovementPatternType | null;
+  patternTimer: number;
+  patternPhase: number;
+  patternAnchorX: number;
+  patternAnchorZ: number;
+  prevVelX: number;
+  prevVelZ: number;
+  turnLineCooldown: number;
 
   ringOut: boolean;
   bursted: boolean;
@@ -251,6 +296,20 @@ export function createInitialSimulation(
       bufferedTimer: 0,
       spirit: 25,
       specialBuffTimer: 0,
+      dodgeCooldownTimer: 0,
+      invincibleTimer: 0,
+      freeCounterTimer: 0,
+      perfectDodgeConsumed: false,
+      dodgeDirX: 0,
+      dodgeDirZ: 0,
+      patternType: null,
+      patternTimer: 0,
+      patternPhase: 0,
+      patternAnchorX: 0,
+      patternAnchorZ: 0,
+      prevVelX: 0,
+      prevVelZ: 0,
+      turnLineCooldown: 0,
       ringOut: false,
       bursted: false,
       aiAnglePhase: id === "p1" ? 0 : Math.PI,
@@ -409,9 +468,32 @@ function enterBladeAction(
   foe: BladeState,
   cfg: BladeCombatConfig,
   action: TopActionType,
-  variant: ActionDirectionVariant
+  variant: ActionDirectionVariant,
+  arrowHeld = false
 ): boolean {
-  if (blade.state !== "idle" || blade.ringOut || blade.bursted) return false;
+  if (blade.ringOut || blade.bursted || blade.state === "stunned") return false;
+
+  if (action === "dodge") {
+    if (
+      blade.dodgeCooldownTimer > 0 ||
+      (blade.state !== "idle" && blade.state !== "recover") ||
+      blade.spirit < cfg.actions.dodge.spiritCost
+    ) {
+      return false;
+    }
+    blade.spirit = Math.max(0, blade.spirit - cfg.actions.dodge.spiritCost);
+    blade.dodgeCooldownTimer = cfg.actions.dodge.cooldownSec;
+    blade.invincibleTimer = cfg.actions.dodge.activeSec;
+    blade.perfectDodgeConsumed = false;
+    blade.state = "active";
+    blade.stateTimer = cfg.actions.dodge.activeSec;
+    blade.activeAction = "dodge";
+    blade.actionVariant = "neutral";
+    blade.actionApplied = false;
+    return true;
+  }
+
+  if (blade.state !== "idle") return false;
 
   if (action === "special") {
     if (blade.spirit < cfg.actions.special.spiritCost) return false;
@@ -430,12 +512,21 @@ function enterBladeAction(
     blade.actionVariant = "neutral";
     blade.actionApplied = false;
     blade.specialBuffTimer = cfg.actions.special.auraDurationSec;
+    if (arrowHeld) {
+      blade.patternType = cfg.actions.special.movementPattern;
+      blade.patternTimer = cfg.actions.special.patternDurationSec;
+      blade.patternPhase = Math.atan2(blade.z, blade.x);
+      blade.patternAnchorX = blade.x * 0.25;
+      blade.patternAnchorZ = blade.z * 0.25;
+    }
     return true;
   }
 
   if (action === "dash") {
-    if (blade.spirit < cfg.actions.dash.spiritCost || blade.rpm <= 180) return false;
-    blade.spirit = Math.max(0, blade.spirit - cfg.actions.dash.spiritCost);
+    const isFreeCounter = blade.freeCounterTimer > 0;
+    const cost = isFreeCounter ? 0 : cfg.actions.dash.spiritCost;
+    if (blade.spirit < cost || blade.rpm <= 180) return false;
+    blade.spirit = Math.max(0, blade.spirit - cost);
     blade.state = "windup";
     blade.stateTimer = cfg.actions.dash.windupSec;
     blade.activeAction = "dash";
@@ -525,6 +616,9 @@ export function stepSimulation(
 ): {
   clashes: ClashEvent[];
   triangleCounters: TriangleCounterEvent[];
+  dodgeEvents: DodgeTriggerEvent[];
+  perfectDodgeEvents: PerfectDodgeEvent[];
+  turnEvents: TurnStreakEvent[];
   specialTriggered: "p1" | "p2" | null;
   specialsTriggered: ("p1" | "p2")[];
   dashTriggered: "p1" | "p2" | null;
@@ -532,6 +626,9 @@ export function stepSimulation(
 } {
   const clashes: ClashEvent[] = [];
   const triangleCounters: TriangleCounterEvent[] = [];
+  const dodgeEvents: DodgeTriggerEvent[] = [];
+  const perfectDodgeEvents: PerfectDodgeEvent[] = [];
+  const turnEvents: TurnStreakEvent[] = [];
   let specialTriggered: "p1" | "p2" | null = null;
   const specialsTriggered: ("p1" | "p2")[] = [];
   let dashTriggered: "p1" | "p2" | null = null;
@@ -541,6 +638,9 @@ export function stepSimulation(
     return {
       clashes,
       triangleCounters,
+      dodgeEvents,
+      perfectDodgeEvents,
+      turnEvents,
       specialTriggered,
       specialsTriggered,
       dashTriggered,
@@ -558,6 +658,9 @@ export function stepSimulation(
     return {
       clashes,
       triangleCounters,
+      dodgeEvents,
+      perfectDodgeEvents,
+      turnEvents,
       specialTriggered,
       specialsTriggered,
       dashTriggered,
@@ -585,6 +688,12 @@ export function stepSimulation(
 
     b.lastHitAge += dt;
     b.specialBuffTimer = Math.max(0, b.specialBuffTimer - dt);
+    b.dodgeCooldownTimer = Math.max(0, b.dodgeCooldownTimer - dt);
+    b.invincibleTimer = Math.max(0, b.invincibleTimer - dt);
+    b.freeCounterTimer = Math.max(0, b.freeCounterTimer - dt);
+    b.turnLineCooldown = Math.max(0, b.turnLineCooldown - dt);
+    b.patternTimer = Math.max(0, b.patternTimer - dt);
+    if (b.patternTimer === 0) b.patternType = null;
     if (b.bufferedTimer > 0) {
       b.bufferedTimer = Math.max(0, b.bufferedTimer - dt);
       if (b.bufferedTimer === 0) {
@@ -595,9 +704,26 @@ export function stepSimulation(
     const isAwakened = b.specialBuffTimer > 0;
     const rate = isAwakened ? activeCfg.awakening.cooldownRate : 1.0;
 
+    // 0. Double-Tap Arrow Dodge (takes priority in idle or recover)
+    if (input.dodgeDir && (input.dodgeDir.x !== 0 || input.dodgeDir.z !== 0)) {
+      const dMag = Math.hypot(input.dodgeDir.x, input.dodgeDir.z) || 1;
+      if (enterBladeAction(sim, b, foe, activeCfg, "dodge", "neutral")) {
+        b.dodgeDirX = input.dodgeDir.x / dMag;
+        b.dodgeDirZ = input.dodgeDir.z / dMag;
+        dodgeEvents.push({
+          owner: b.id,
+          x: b.x,
+          y: b.y,
+          z: b.z,
+          colorHex: activeLayer.emissiveColor,
+        });
+      }
+    }
+
     // 1. State machine input request + 0.15s input buffering while busy
+    const arrowHeld = Math.hypot(input.moveX, input.moveZ) > 0.15;
     const requested = resolveRequestedInput(input, b, foe);
-    if (requested.action && b.state !== "idle") {
+    if (requested.action && requested.action !== "dodge" && b.state !== "idle") {
       b.bufferedAction = requested.action;
       b.bufferedBackHeld = Boolean(input.backHeld);
       b.bufferedTimer = 0.15;
@@ -620,7 +746,7 @@ export function stepSimulation(
       b.bufferedAction = null;
       b.bufferedBackHeld = false;
       b.bufferedTimer = 0;
-      if (enterBladeAction(sim, b, foe, activeCfg, execAction, execVariant)) {
+      if (enterBladeAction(sim, b, foe, activeCfg, execAction, execVariant, arrowHeld)) {
         if (execAction === "special") {
           specialsTriggered.push(b.id);
           specialTriggered = specialTriggered ?? b.id;
@@ -628,7 +754,9 @@ export function stepSimulation(
             owner: b.id,
             kind: "special",
             moveName: activeLayer.specialName,
-            shortEffect: "100 Spirit Ultimate",
+            shortEffect: arrowHeld
+              ? `${activeCfg.actions.special.movementPattern.toUpperCase()} PATTERN · 100 SP`
+              : "100 Spirit Ultimate",
             colorHex: activeLayer.emissiveColor,
           };
         } else if (execAction === "dash") {
@@ -638,7 +766,7 @@ export function stepSimulation(
             owner: b.id,
             kind: "dash",
             moveName: v.label,
-            shortEffect: "25 Spirit Dash",
+            shortEffect: b.freeCounterTimer > 0 ? "FREE COUNTER DASH!" : "25 Spirit Dash",
             colorHex: activeLayer.emissiveColor,
           };
         } else if (execAction === "feint" || execAction === "guard") {
@@ -679,7 +807,11 @@ export function stepSimulation(
       if (b.state === "active") {
         if (!b.actionApplied) {
           b.actionApplied = true;
-          if (b.activeAction === "dash") {
+          if (b.activeAction === "dodge") {
+            const dg = activeCfg.actions.dodge;
+            b.vx = b.dodgeDirX * dg.impulse;
+            b.vz = b.dodgeDirZ * dg.impulse;
+          } else if (b.activeAction === "dash") {
             const v = getDashVariantConfig(activeCfg.actions.dash, b.actionVariant);
             b.vx += foeNx * v.forwardImpulse + foeTx * v.tangentImpulse;
             b.vz += foeNz * v.forwardImpulse + foeTz * v.tangentImpulse;
@@ -715,8 +847,24 @@ export function stepSimulation(
           }
         }
 
-        // Ongoing smooth steering during active rail Dash
-        if (b.activeAction === "dash") {
+        // Ongoing smooth steering during active rail Dash or Perfect-Dodge trigger near foe
+        if (b.activeAction === "dodge" && b.invincibleTimer > 0 && !b.perfectDodgeConsumed && !foe.ringOut && !foe.bursted) {
+          const relClosing = -((foe.vx - b.vx) * foeNx + (foe.vz - b.vz) * foeNz);
+          const nearIncoming =
+            fDist < 2.2 &&
+            (relClosing > 3.6 || foe.activeAction === "dash" || foe.activeAction === "special");
+          if (nearIncoming) {
+            b.perfectDodgeConsumed = true;
+            b.freeCounterTimer = activeCfg.actions.dodge.counterWindowSec;
+            perfectDodgeEvents.push({
+              owner: b.id,
+              x: b.x,
+              y: b.y,
+              z: b.z,
+              slowMoSec: 0.4,
+            });
+          }
+        } else if (b.activeAction === "dash") {
           const v = getDashVariantConfig(activeCfg.actions.dash, b.actionVariant);
           if (v.railOrbit && !b.ringOut && !b.bursted) {
             const steerSpeed = 12.8 * v.speedMult;
@@ -726,11 +874,18 @@ export function stepSimulation(
         }
 
         if (b.stateTimer <= 0) {
-          b.state = "recover";
-          if (b.activeAction === "dash") b.stateTimer = activeCfg.actions.dash.recoverSec;
-          else if (b.activeAction === "guard") b.stateTimer = activeCfg.actions.guard.recoverSec;
-          else if (b.activeAction === "feint") b.stateTimer = activeCfg.actions.feint.recoverSec;
-          else b.stateTimer = activeCfg.actions.special.recoverSec;
+          if (b.activeAction === "dodge") {
+            b.state = "idle";
+            b.activeAction = null;
+            b.actionVariant = "neutral";
+            b.actionApplied = false;
+          } else {
+            b.state = "recover";
+            if (b.activeAction === "dash") b.stateTimer = activeCfg.actions.dash.recoverSec;
+            else if (b.activeAction === "guard") b.stateTimer = activeCfg.actions.guard.recoverSec;
+            else if (b.activeAction === "feint") b.stateTimer = activeCfg.actions.feint.recoverSec;
+            else b.stateTimer = activeCfg.actions.special.recoverSec;
+          }
         }
       } else if ((b.state === "recover" || b.state === "stunned") && b.stateTimer <= 0) {
         b.state = "idle";
@@ -783,7 +938,42 @@ export function stepSimulation(
       b.vz += tz * orbitalCurl * dt;
     }
 
-    // 5. Directional momentum steering (arrows add force proportional to traction & mass, never instant snap)
+    // 5. Special Movement Patterns (orbit, flower, zigzag, figure_eight) + Arrow Nudging
+    if (b.patternType && b.patternTimer > 0 && b.state !== "stunned") {
+      const spCfg = activeCfg.actions.special;
+      b.patternPhase += spCfg.patternSpeed * dt;
+      const pR = sim.stadium.dishRadius * spCfg.patternRadiusScale;
+      const inputMag = Math.min(1, Math.hypot(input.moveX, input.moveZ));
+      if (inputMag > 0.05) {
+        b.patternAnchorX = Math.max(-2.2, Math.min(2.2, b.patternAnchorX + input.moveX * 2.4 * dt));
+        b.patternAnchorZ = Math.max(-2.2, Math.min(2.2, b.patternAnchorZ + input.moveZ * 2.4 * dt));
+      }
+      let tx = 0;
+      let tz = 0;
+      const t = b.patternPhase;
+      if (b.patternType === "orbit") {
+        tx = Math.cos(t) * pR;
+        tz = Math.sin(t) * pR;
+      } else if (b.patternType === "flower") {
+        const petalR = pR * (0.38 + 0.62 * Math.abs(Math.cos(2 * t)));
+        tx = Math.cos(t) * petalR;
+        tz = Math.sin(t) * petalR;
+      } else if (b.patternType === "zigzag") {
+        const zig = Math.asin(Math.sin(t * 2.1)) * (2 / Math.PI);
+        tx = Math.cos(t * 0.45) * pR * 0.85 - Math.sin(t * 0.45) * zig * (pR * 0.72);
+        tz = Math.sin(t * 0.45) * pR * 0.85 + Math.cos(t * 0.45) * zig * (pR * 0.72);
+      } else {
+        tx = Math.sin(t) * pR;
+        tz = Math.sin(2 * t) * (pR * 0.56);
+      }
+      const goalX = b.patternAnchorX + tx;
+      const goalZ = b.patternAnchorZ + tz;
+      const kPull = 9.5;
+      b.vx += (goalX - b.x) * kPull * dt;
+      b.vz += (goalZ - b.z) * kPull * dt;
+    }
+
+    // 5B. Directional momentum steering (arrows add force proportional to traction & mass, never instant snap)
     if (b.state !== "stunned") {
       const inputMag = Math.min(1, Math.hypot(input.moveX, input.moveZ));
       if (inputMag > 0.01 && b.rpm > 120) {
@@ -793,17 +983,40 @@ export function stepSimulation(
         const massFactor = Math.max(0.82, Math.min(1.22, 62 / Math.max(40, b.m)));
         const velDotDir = b.vx * dirX + b.vz * dirZ;
         const counterTurnBoost = velDotDir < 0 ? 1.28 : 1.0;
+        const patternScale = b.patternTimer > 0 ? 0.65 : 1.0;
         const steerForce =
           (input.sharpControl ? 23.0 : 18.0) *
           (0.65 + (b.stats.orbitalGrip / 1.5) * 0.55) *
           massFactor *
           counterTurnBoost *
           (onFloor ? 1.0 : 0.55) *
-          recoverScale;
+          recoverScale *
+          patternScale;
         b.vx += dirX * inputMag * steerForce * dt;
         b.vz += dirZ * inputMag * steerForce * dt;
       }
     }
+
+    // Sharp-angle turn line detection for visual VFX events
+    const prevSpd = Math.hypot(b.prevVelX, b.prevVelZ);
+    const curSpd = Math.hypot(b.vx, b.vz);
+    if (prevSpd > 3.6 && curSpd > 3.6 && b.turnLineCooldown <= 0) {
+      const dotH = (b.prevVelX * b.vx + b.prevVelZ * b.vz) / (prevSpd * curSpd);
+      if (dotH < 0.78) {
+        b.turnLineCooldown = 0.09;
+        turnEvents.push({
+          owner: b.id,
+          x: b.x,
+          y: b.y,
+          z: b.z,
+          vx: b.vx,
+          vz: b.vz,
+          colorHex: activeLayer.emissiveColor,
+        });
+      }
+    }
+    b.prevVelX = b.vx;
+    b.prevVelZ = b.vz;
 
     // 6. Floor friction & speed cap
     const speed = Math.hypot(b.vx, b.vz);
@@ -962,6 +1175,19 @@ export function stepSimulation(
       const p2Awk = b2.specialBuffTimer > 0;
       const sameSpin = b1.build.spinDirection === b2.build.spinDirection;
 
+      const p1Invincible = b1.invincibleTimer > 0;
+      const p2Invincible = b2.invincibleTimer > 0;
+      if (p1Invincible && !b1.perfectDodgeConsumed) {
+        b1.perfectDodgeConsumed = true;
+        b1.freeCounterTimer = p1Cfg.actions.dodge.counterWindowSec;
+        perfectDodgeEvents.push({ owner: "p1", x: b1.x, y: b1.y, z: b1.z, slowMoSec: 0.4 });
+      }
+      if (p2Invincible && !b2.perfectDodgeConsumed) {
+        b2.perfectDodgeConsumed = true;
+        b2.freeCounterTimer = p2Cfg.actions.dodge.counterWindowSec;
+        perfectDodgeEvents.push({ owner: "p2", x: b2.x, y: b2.y, z: b2.z, slowMoSec: 0.4 });
+      }
+
       const p1Act = b1.state === "active" ? b1.activeAction : null;
       const p2Act = b2.state === "active" ? b2.activeAction : null;
       const isDashClash = p1Act === "dash" || p2Act === "dash" || p1Act === "special" || p2Act === "special";
@@ -971,10 +1197,12 @@ export function stepSimulation(
       b1.spirit = Math.min(100, b1.spirit + spiritGain * b1.stats.ultimateChargeRate);
       b2.spirit = Math.min(100, b2.spirit + spiritGain * b2.stats.ultimateChargeRate);
 
-      let p1DmgTakenScale = 1.0;
-      let p2DmgTakenScale = 1.0;
-      let p1DmgDealtScale = 1.0;
-      let p2DmgDealtScale = 1.0;
+      let p1DmgTakenScale = p1Invincible ? 0.0 : 1.0;
+      let p2DmgTakenScale = p2Invincible ? 0.0 : 1.0;
+      let p1DmgDealtScale = b1.freeCounterTimer > 0 && p1Act === "dash" ? p1Cfg.actions.dodge.counterDmgMult : 1.0;
+      let p2DmgDealtScale = b2.freeCounterTimer > 0 && p2Act === "dash" ? p2Cfg.actions.dodge.counterDmgMult : 1.0;
+      if (p1Act === "dash" && b1.freeCounterTimer > 0) b1.freeCounterTimer = 0;
+      if (p2Act === "dash" && b2.freeCounterTimer > 0) b2.freeCounterTimer = 0;
       let reflectTo1Ratio = 0;
       let reflectTo2Ratio = 0;
 
@@ -1241,6 +1469,9 @@ export function stepSimulation(
   return {
     clashes,
     triangleCounters,
+    dodgeEvents,
+    perfectDodgeEvents,
+    turnEvents,
     specialTriggered,
     specialsTriggered,
     dashTriggered,

@@ -2,7 +2,7 @@ import { BladeCombatConfig } from "@/config/blades/types";
 
 /** Chronos Prism — Balance class sovereign solar lion. */
 export const CHRONOS_PRISM_CONFIG: BladeCombatConfig = {
-  id: "chronos_prism",
+  id: "chronos_valkyrie",
   specialType: "chronos_equilibrium",
   passive: {
     name: "Sovereign Dual-Stance",
@@ -93,12 +93,24 @@ export const CHRONOS_PRISM_CONFIG: BladeCombatConfig = {
       stunInflictSec: 0.50,
       rpmRestore: 80,
     },
+    dodge: {
+      spiritCost: 12,
+      activeSec: 0.25,
+      cooldownSec: 1.0,
+      impulse: 11.8,
+      counterWindowSec: 0.90,
+      counterDmgMult: 1.42,
+    },
     special: {
       spiritCost: 100,
       windupSec: 0.22,
       activeSec: 0.55,
       recoverSec: 0.20,
       auraDurationSec: 5.5,
+      movementPattern: "flower",
+      patternDurationSec: 4.5,
+      patternSpeed: 3.1,
+      patternRadiusScale: 0.60,
       velScale: 1.0,
       forwardImpulse: 9.2,
       tangentImpulse: 0,

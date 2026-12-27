@@ -28,7 +28,7 @@ import {
   stepSimulation,
 } from "@/engine/BattlePhysics";
 import { CFG as CLASH_CFG } from "@/engine/clash.mjs";
-import { Blade3DRig, createBlade3DRig, preloadAllBladeModels } from "@/engine/BladeModel3D";
+import { Blade3DRig, createBlade3DRig, preloadAllBladeModels, renderBladePortrait } from "@/engine/BladeModel3D";
 import { createBeastSpiritRig, createSummoningCircleRig, getBladeVfxTheme, preloadAllBeastModels } from "@/engine/BeastSpiritVFX";
 import { buildStadiumMesh } from "@/engine/StadiumBuilder3D";
 import { createSharedVfxSystem } from "@/engine/VfxSystem3D";
@@ -137,6 +137,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
   const p1DashBtnRef = useRef<HTMLButtonElement | null>(null);
   const p1BuffBadgeRef = useRef<HTMLDivElement | null>(null);
   const containerSizeRef = useRef({ w: 960, h: 540 });
+  const p1PortraitRef = useRef<string | null>(null);
+  const p2PortraitRef = useRef<string | null>(null);
 
   const simRef = useRef<ArenaSimulation | null>(null);
   const resetSceneMatchRef = useRef<(() => void) | null>(null);
@@ -252,7 +254,11 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       specialName: opts.specialName,
       abilityName: opts.abilityName,
       abilityDesc: opts.abilityDesc,
-      image: opts.image ?? fallbackLayer.cutsceneImage ?? "/assets/cutscenes/cutscene-fire-drake.jpg",
+      image:
+        (opts.owner === "p1" ? p1PortraitRef.current : p2PortraitRef.current) ??
+        opts.image ??
+        fallbackLayer.cutsceneImage ??
+        "/assets/cutscenes/cutscene-fire-drake.jpg",
       accentColor: opts.accentColor,
       durationMs: clampedDuration,
     });
@@ -428,11 +434,13 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
   const pendingActionsRef = useRef<{
     p1Action: TopActionType | null;
     p1BackHeld: boolean;
+    p1DodgeDir: { x: number; z: number } | null;
     p2Action: TopActionType | null;
     p2BackHeld: boolean;
   }>({
     p1Action: null,
     p1BackHeld: false,
+    p1DodgeDir: null,
     p2Action: null,
     p2BackHeld: false,
   });
@@ -668,6 +676,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const slashGeo = new THREE.PlaneGeometry(1.8, 0.28);
     const domeGeo = new THREE.SphereGeometry(0.55, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.65);
     const boltGeo = new THREE.BoxGeometry(0.06, 0.06, 1.35);
+    const turnLineGeo = new THREE.BoxGeometry(0.032, 0.024, 1.05);
 
     const vfxGroup = new THREE.Group();
     scene.add(vfxGroup);
@@ -761,6 +770,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const slashPool: PoolSlot[] = [];
     const domePool: PoolSlot[] = [];
     const boltPool: PoolSlot[] = [];
+    const afterimagePool: PoolSlot[] = [];
+    const turnLinePool: PoolSlot[] = [];
+    const dashRingPool: PoolSlot[] = [];
 
     const makeSlot = (geo: THREE.BufferGeometry, additive: boolean, doubleSide = false): PoolSlot => {
       const mat = new THREE.MeshBasicMaterial({
@@ -797,6 +809,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     for (let i = 0; i < 8; i++) slashPool.push(makeSlot(slashGeo, true, true));
     for (let i = 0; i < 6; i++) domePool.push(makeSlot(domeGeo, true, true));
     for (let i = 0; i < 16; i++) boltPool.push(makeSlot(boltGeo, true));
+    for (let i = 0; i < 6; i++) afterimagePool.push(makeSlot(domeGeo, true, true));
+    for (let i = 0; i < 18; i++) turnLinePool.push(makeSlot(turnLineGeo, true));
+    for (let i = 0; i < 10; i++) dashRingPool.push(makeSlot(ringGeo, true, true));
 
     // Pre-compile ALL WebGL shaders cleanly BEFORE battle (including hidden Awakening Beast, Summon Circle, Dash Cone & Bloom/Afterimage passes!)
     summonCircle.group.visible = true;
@@ -824,12 +839,12 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     p1Rig.dashEnergyGroup.visible = false;
     p2Rig.dashEnergyGroup.visible = false;
 
-    // Preload ONLY active match blade & beast GLB models upfront & precompile shaders before countdown (avoids 30MB mid-match decode stutters)
+    // Preload ONLY active match blade & beast GLB models upfront + pre-cache 3D portraits before countdown
     const activeLayerIds = Array.from(new Set([p1Build.layerId, p2Build.layerId]));
     void Promise.all([
       preloadAllBladeModels(activeLayerIds),
       preloadAllBeastModels(activeLayerIds),
-    ]).then(() => {
+    ]).then(async () => {
       if (disposed) return;
       const p1WasVis = p1AwakenBeast.group.visible;
       const p2WasVis = p2AwakenBeast.group.visible;
@@ -838,11 +853,20 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       renderer.compile(scene, camera);
       p1AwakenBeast.group.visible = p1WasVis;
       p2AwakenBeast.group.visible = p2WasVis;
+      const [p1Url, p2Url] = await Promise.all([
+        renderBladePortrait(p1Build, renderer),
+        renderBladePortrait(p2Build, renderer),
+      ]);
+      if (!disposed) {
+        if (p1Url) p1PortraitRef.current = p1Url;
+        if (p2Url) p2PortraitRef.current = p2Url;
+      }
     });
 
     const scorchSet = new Set<PoolSlot>(scorchPool);
     const debrisSet = new Set<PoolSlot>(debrisPool);
     const sparkSet = new Set<PoolSlot>(sparkPool);
+    const turnLineSet = new Set<PoolSlot>(turnLinePool);
     const allPools = [
       ...sparkPool,
       ...chipPool,
@@ -853,6 +877,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       ...slashPool,
       ...domePool,
       ...boltPool,
+      ...afterimagePool,
+      ...turnLinePool,
+      ...dashRingPool,
     ];
     allPools.forEach((slot) => {
       slot.mesh.visible = false;
@@ -875,6 +902,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     let heavyZoomTimer = 0;
     let heavyZoomTarget: { x: number; y: number; z: number } | null = null;
     let tipSparkAccum = 0;
+    let dashRingAccum = 0;
     let currentTimeScale = 1.0;
     let clashCineCooldown = 0;
     let lastFlashAtMs = -10000;
@@ -1118,11 +1146,11 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       clashPulse = Math.min(1.0, clashPulse + (isBurst ? 0.95 : isDashClash ? 0.65 : 0.42 + force * 0.22));
       sharedVfx.emitCollision(x, y, z, force, isDashClash ? 0x38bdf8 : 0xf59e0b, isDashClash, isBurst);
 
-      // Budgeted crisp directional sparks radiating outward from contact (never > 30% of blade)
-      const sparkCount = Math.min(
-        BATTLE_CONFIG.flash.maxClashParticles - 4,
-        isBurst ? 12 : Math.round(5 + force * 4)
-      );
+      // Light clashes stay subtle (small sparks only); heavy/burst clashes fire full cascades
+      const isLightClash = !isBurst && !isDashClash && force < BATTLE_CONFIG.heavyHit.impactForceThreshold;
+      const sparkCount = isLightClash
+        ? 4
+        : Math.min(BATTLE_CONFIG.flash.maxClashParticles - 4, isBurst ? 12 : Math.round(5 + force * 4));
       for (let i = 0; i < sparkCount; i++) {
         const s = allocSlot(sparkPool);
         s.active = true;
@@ -1242,8 +1270,18 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       }
     };
 
-    // Clean 3-action keyboard tracking (X = Dash, Space = Guard, Space + Back = Feint, E = Special)
+    // Clean 3-action + double-tap Dodge keyboard tracking
     const keys = new Set<string>();
+    let lastArrowTapCode = "";
+    let lastArrowTapMs = 0;
+
+    const getTapAxes = (code: string, allowWasd: boolean): [number, number] | null => {
+      if (code === "ArrowLeft" || (allowWasd && code === "KeyA")) return [-1, 0];
+      if (code === "ArrowRight" || (allowWasd && code === "KeyD")) return [1, 0];
+      if (code === "ArrowUp" || (allowWasd && code === "KeyW")) return [0, -1];
+      if (code === "ArrowDown" || (allowWasd && code === "KeyS")) return [0, 1];
+      return null;
+    };
 
     const onKeyDown = (e: KeyboardEvent) => {
       keys.add(e.code);
@@ -1265,6 +1303,19 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           e.preventDefault();
           skipAwakeningRef.current?.();
           return;
+        }
+        const tapAxes = getTapAxes(e.code, allowWasd);
+        if (tapAxes) {
+          const nowMs = performance.now();
+          if (lastArrowTapCode === e.code && nowMs - lastArrowTapMs <= 270) {
+            const [wx, wz] = toCameraWorldMove(tapAxes[0], tapAxes[1]);
+            pendingActionsRef.current.p1DodgeDir = { x: wx, z: wz };
+            lastArrowTapCode = "";
+            lastArrowTapMs = 0;
+          } else {
+            lastArrowTapCode = e.code;
+            lastArrowTapMs = nowMs;
+          }
         }
         if (e.code === "KeyX") {
           pendingActionsRef.current.p1Action = "dash";
@@ -1740,12 +1791,14 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             pendingActionsRef.current.p1BackHeld ||
             pendingActionsRef.current.p1Action === "feint" ||
             moveDown,
+          dodgeDir: pendingActionsRef.current.p1DodgeDir,
           sharpControl: true,
         };
         const willStepPhysics = !sim.finished && sim.hitStopTimer <= rawDt;
         if (willStepPhysics) {
           pendingActionsRef.current.p1Action = null;
           pendingActionsRef.current.p1BackHeld = false;
+          pendingActionsRef.current.p1DodgeDir = null;
         }
 
         if (p1Input.action || p1Input.moveX !== 0 || p1Input.moveZ !== 0) {
@@ -1807,8 +1860,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             const stepOut = stepSimulation(
               sim,
               CLASH_CFG.step,
-              stepsRun === 0 ? p1Input : { ...p1Input, action: null, backHeld: false },
-              stepsRun === 0 ? p2Input : { ...p2Input, action: null, backHeld: false },
+              stepsRun === 0 ? p1Input : { ...p1Input, action: null, backHeld: false, dodgeDir: null },
+              stepsRun === 0 ? p2Input : { ...p2Input, action: null, backHeld: false, dodgeDir: null },
               {
                 unlimitedPractice: unlimitedPracticeRef.current,
                 pauseRpmDrain: BATTLE_CONFIG.awakening.pauseRpmDrainDuringCinematic && Boolean(awakenSeq && awakenSeq.active),
@@ -1819,7 +1872,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             stepOut.clashes.forEach((c) => {
               spawnClashVfx(c.x, c.y, c.z, c.force, c.isBurst, c.isDashClash);
               vfxContactVec.set(c.x, c.y, c.z);
-              vfx.impact(vfxContactVec, Math.max(0.5, Math.min(1.5, c.force)));
+              vfx.impact(vfxContactVec, Math.max(0.5, Math.min(1.5, c.force)), c.isHeavyHit || c.isBurst);
               const diveStart = BATTLE_CONFIG.awakening.chargeSec + BATTLE_CONFIG.awakening.riseSec + BATTLE_CONFIG.awakening.roarSec;
               const diveEnd = diveStart + BATTLE_CONFIG.awakening.strikeSec;
               if (awakenSeq && awakenSeq.active && awakenSeq.t >= diveStart && awakenSeq.t < diveEnd && !awakenSeq.strikeImpactDone) {
@@ -1924,6 +1977,60 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               soundEngine.playDash();
               triggerSpeedLines(360);
             }
+
+            stepOut.dodgeEvents.forEach((de) => {
+              const ghost = allocSlot(afterimagePool);
+              ghost.active = true;
+              ghost.mesh.visible = true;
+              ghost.mesh.position.set(de.x, de.y + 0.16, de.z);
+              ghost.mesh.scale.setScalar(1.35);
+              (ghost.mesh.material as THREE.MeshBasicMaterial).color.set(de.colorHex);
+              ghost.vx = 0;
+              ghost.vy = 0;
+              ghost.vz = 0;
+              ghost.life = 0;
+              ghost.maxLife = 0.28;
+              ghost.growRate = 1.6;
+              ghost.baseOpacity = 0.58;
+              soundEngine.playDash();
+              triggerSpeedLines(240);
+            });
+
+            stepOut.perfectDodgeEvents.forEach((pe) => {
+              slowMoTimer = Math.max(slowMoTimer, pe.slowMoSec);
+              showSlowMoBadge("PERFECT DODGE · FREE COUNTER [X]!", 650);
+              const wave = allocSlot(wavePool);
+              wave.active = true;
+              wave.mesh.visible = true;
+              wave.mesh.position.set(pe.x, pe.y + 0.14, pe.z);
+              wave.mesh.scale.setScalar(1.1);
+              (wave.mesh.material as THREE.MeshBasicMaterial).color.setHex(0xfacc15);
+              wave.vx = 0;
+              wave.vy = 0.6;
+              wave.vz = 0;
+              wave.life = 0;
+              wave.maxLife = 0.36;
+              wave.growRate = 10;
+              wave.baseOpacity = 0.68;
+              soundEngine.playJump();
+            });
+
+            stepOut.turnEvents.forEach((te) => {
+              const line = allocSlot(turnLinePool);
+              line.active = true;
+              line.mesh.visible = true;
+              line.mesh.position.set(te.x, te.y + 0.1, te.z);
+              line.mesh.rotation.set(0, Math.atan2(te.vx, te.vz), 0);
+              line.mesh.scale.setScalar(1.0);
+              (line.mesh.material as THREE.MeshBasicMaterial).color.set(te.colorHex);
+              line.vx = te.vx * 0.22;
+              line.vy = 0;
+              line.vz = te.vz * 0.22;
+              line.life = 0;
+              line.maxLife = 0.22;
+              line.growRate = 0;
+              line.baseOpacity = 0.85;
+            });
 
             if (stepOut.triangleCounters.length > 0) {
               const tc = stepOut.triangleCounters[0];
@@ -2215,7 +2322,10 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           const px = -tz;
           const pz = tx;
           const halfWidth =
-            (1 - i / TRAIL_SEGMENTS) * (isRailDash ? 0.44 + speedNorm * 0.24 : 0.14 + speedNorm * 0.22);
+            (1 - i / TRAIL_SEGMENTS) *
+            (state.activeAction === "dash" && state.state === "active"
+              ? 0.44 + speedNorm * 0.20
+              : 0.09 + speedNorm * 0.09);
           const idx6 = i * 6;
           arr[idx6] = pt.x + px * halfWidth;
           arr[idx6 + 1] = pt.y + 0.08;
@@ -2229,6 +2339,30 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
 
       syncRig(p1Rig, sim.p1, p1TrailMesh, true);
       syncRig(p2Rig, sim.p2, p2TrailMesh, false);
+
+      // Pooled Dash Spin Rings while either top executes an active Dash
+      dashRingAccum += rawDt;
+      if (dashRingAccum >= 0.07) {
+        dashRingAccum = 0;
+        [sim.p1, sim.p2].forEach((b) => {
+          if (b.state === "active" && b.activeAction === "dash" && !b.bursted && !b.ringOut) {
+            const dr = allocSlot(dashRingPool);
+            dr.active = true;
+            dr.mesh.visible = true;
+            dr.mesh.position.set(b.x, b.y + 0.18, b.z);
+            dr.mesh.rotation.set(0.35, Math.atan2(b.vx, b.vz), 0);
+            dr.mesh.scale.setScalar(0.9);
+            (dr.mesh.material as THREE.MeshBasicMaterial).color.setHex(0x38bdf8);
+            dr.vx = 0;
+            dr.vy = 0;
+            dr.vz = 0;
+            dr.life = 0;
+            dr.maxLife = 0.24;
+            dr.growRate = 5.5;
+            dr.baseOpacity = 0.62;
+          }
+        });
+      }
 
       // Velocity-responsive Screen-Space Motion Blur (AfterimagePass spikes during clashes & dashes)
       const peakVel = Math.max(
@@ -2307,10 +2441,15 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           p.mesh.visible = false;
           continue;
         }
-        p.vy -= 14 * pDt;
-        p.mesh.position.x += p.vx * pDt;
-        p.mesh.position.y += p.vy * pDt;
-        p.mesh.position.z += p.vz * pDt;
+        if (turnLineSet.has(p)) {
+          p.mesh.position.x += p.vx * pDt;
+          p.mesh.position.z += p.vz * pDt;
+        } else {
+          p.vy -= 14 * pDt;
+          p.mesh.position.x += p.vx * pDt;
+          p.mesh.position.y += p.vy * pDt;
+          p.mesh.position.z += p.vz * pDt;
+        }
         if (sparkSet.has(p)) {
           const floorY = getDishHeight(p.mesh.position.x, p.mesh.position.z, sim.stadium) + 0.04;
           if (p.mesh.position.y < floorY) {
@@ -2720,6 +2859,21 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             p1BuffBadgeRef.current.style.borderColor = "#f43f5e";
             p1BuffBadgeRef.current.style.color = "#fecdd3";
             p1BuffBadgeRef.current.textContent = `⚠ STUNNED (${sim.p1.stateTimer.toFixed(2)}s)`;
+          } else if (sim.p1.invincibleTimer > 0) {
+            p1BuffBadgeRef.current.style.display = "inline-flex";
+            p1BuffBadgeRef.current.style.borderColor = "#22d3ee";
+            p1BuffBadgeRef.current.style.color = "#cffafe";
+            p1BuffBadgeRef.current.textContent = `💨 DODGE I-FRAMES (${sim.p1.invincibleTimer.toFixed(2)}s)`;
+          } else if (sim.p1.freeCounterTimer > 0) {
+            p1BuffBadgeRef.current.style.display = "inline-flex";
+            p1BuffBadgeRef.current.style.borderColor = "#facc15";
+            p1BuffBadgeRef.current.style.color = "#fef08a";
+            p1BuffBadgeRef.current.textContent = `⚡ FREE COUNTER [X] (${sim.p1.freeCounterTimer.toFixed(2)}s)`;
+          } else if (sim.p1.patternType && sim.p1.patternTimer > 0) {
+            p1BuffBadgeRef.current.style.display = "inline-flex";
+            p1BuffBadgeRef.current.style.borderColor = "#a855f7";
+            p1BuffBadgeRef.current.style.color = "#f3e8ff";
+            p1BuffBadgeRef.current.textContent = `🌀 ${sim.p1.patternType.toUpperCase()} (${sim.p1.patternTimer.toFixed(1)}s)`;
           } else if (sim.p1.state !== "idle" && sim.p1.activeAction) {
             const act = sim.p1.activeAction.toUpperCase();
             const phase = sim.p1.state.toUpperCase();
@@ -2847,6 +3001,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       slashGeo.dispose();
       domeGeo.dispose();
       boltGeo.dispose();
+      turnLineGeo.dispose();
       afterimagePass.dispose();
       ue5GradePass.dispose();
       renderer.dispose();
@@ -2924,47 +3079,55 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         style={{ opacity: 0 }}
       />
 
-      {/* Compact Thin Strip Announcement Banner (1s max, leaves arena unobstructed) */}
+      {/* Compact Slanted Side Speed Banner (0.2s in / 0.8s hold / 0.2s out, Player Left / Enemy Right, never covers tops) */}
       {cutscene && (
         <div
           key={cutscene.uid}
-          className="pointer-events-none absolute bottom-16 left-4 right-4 z-30 flex justify-center"
+          className={`pointer-events-none absolute top-[76px] z-30 flex ${
+            cutscene.owner === "p1" ? "left-4 justify-start" : "right-4 justify-end"
+          }`}
         >
           <div
-            className="animate-cutscene-bar relative flex items-center gap-3 w-full max-w-xl h-[50px] px-4 rounded-lg overflow-hidden border bg-slate-950/94 backdrop-blur-md"
+            className={`${
+              cutscene.owner === "p1" ? "animate-cutscene-bar" : "animate-cutscene-bar-right"
+            } relative flex items-center gap-2.5 max-w-[330px] h-[54px] px-3 rounded-lg overflow-hidden border bg-slate-950/94 backdrop-blur-md`}
             style={{
               borderColor: cutscene.accentColor,
-              boxShadow: `0 0 22px ${cutscene.accentColor}44, inset 0 0 18px ${cutscene.accentColor}22`,
+              boxShadow: `0 0 22px ${cutscene.accentColor}44, inset 0 0 16px ${cutscene.accentColor}22`,
               animationDuration: `${cutscene.durationMs}ms`,
             }}
           >
             <div
-              className="w-1 h-7 rounded-full shrink-0"
+              className="w-1 h-8 rounded-full shrink-0"
               style={{ backgroundColor: cutscene.accentColor }}
             />
-            <div className="w-12 h-8 rounded border border-white/25 overflow-hidden shrink-0">
+            <div className="w-11 h-11 rounded border border-white/25 bg-slate-900/90 overflow-hidden shrink-0">
               <img
                 src={cutscene.image}
                 alt={cutscene.bladeName}
-                className="animate-cutscene-art w-full h-full object-cover"
+                className="animate-cutscene-art w-full h-full object-contain"
               />
             </div>
-            <span
-              className="px-2 py-0.5 rounded text-[9px] font-display font-black uppercase tracking-wider text-slate-950 shrink-0"
-              style={{ backgroundColor: cutscene.accentColor }}
-            >
-              {cutscene.badgeLabel}
-            </span>
-            <span className="font-display text-sm font-black italic uppercase tracking-wide text-white truncate">
-              {cutscene.specialName}
-            </span>
-            <span className="hidden sm:inline text-[10px] font-semibold text-cyan-200 truncate">
-              {cutscene.ownerName}
-            </span>
+            <div className="min-w-0 flex flex-col">
+              <div className="flex items-center gap-1.5">
+                <span
+                  className="px-1.5 py-0.2 rounded text-[8px] font-display font-black uppercase tracking-wider text-slate-950 shrink-0"
+                  style={{ backgroundColor: cutscene.accentColor }}
+                >
+                  {cutscene.bladeName}
+                </span>
+                <span className="text-[9px] font-semibold text-slate-300 truncate">
+                  {cutscene.ownerName}
+                </span>
+              </div>
+              <span className="font-display text-xs font-black italic uppercase tracking-wide text-white truncate">
+                {cutscene.specialName}
+              </span>
+            </div>
             {canSkipAwakening && (
               <button
                 onClick={() => skipAwakeningRef.current?.()}
-                className="pointer-events-auto ml-auto px-2 py-0.5 rounded bg-slate-900 hover:bg-amber-400 hover:text-slate-950 border border-amber-300/60 text-amber-300 font-display font-bold text-[9px] uppercase cursor-pointer shrink-0"
+                className="pointer-events-auto ml-1 px-2 py-0.5 rounded bg-slate-900 hover:bg-amber-400 hover:text-slate-950 border border-amber-300/60 text-amber-300 font-display font-bold text-[9px] uppercase cursor-pointer shrink-0"
               >
                 SKIP
               </button>
@@ -3295,7 +3458,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               <span className="inline-block skew-x-10">3 · 2 · 1 · LET IT RIP!</span>
             </button>
             <span className="text-[10px] font-mono-tech text-slate-300 bg-slate-950/90 px-3 py-0.5 rounded-full border border-slate-800">
-              {p2Mode === "local_p2" ? "ARROWS Move" : "ARROWS / WASD Move"} · X Dash (25 SP) · SPACE Guard · SPACE+BACK Feint · E Special (100 SP){p2Mode === "local_p2" ? " | P2: WASD Move · G Dash · F Guard/Feint · R Ult" : ""}
+              {p2Mode === "local_p2" ? "ARROWS Move" : "ARROWS / WASD Move"} · 2×Move Dodge (12 SP) · X Dash (25 SP) · SPACE Guard · SPACE+BACK Feint · E+Move Pattern (100 SP){p2Mode === "local_p2" ? " | P2: WASD Move · G Dash · F Guard/Feint · R Ult" : ""}
             </span>
           </div>
 

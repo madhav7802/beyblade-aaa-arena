@@ -71,7 +71,7 @@ export const BATTLE_CONFIG = {
   },
   hud: {
     moveListDefaultOpen: false,
-    bannerDurationMs: 1000,
+    bannerDurationMs: 1200,
   },
   spinFinish: {
     spinOutRpmThreshold: 0,
