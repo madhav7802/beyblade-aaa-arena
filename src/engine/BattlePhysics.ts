@@ -90,12 +90,15 @@ export interface BladeState {
   tiltZ: number;
   spinAngle: number;
 
-  // Canonical 5-state machine + single Spirit meter (0..100)
+  // Canonical 5-state machine + single Spirit meter (0..100) + input buffer
   state: TopActionState;
   stateTimer: number;
   activeAction: TopActionType | null;
   actionVariant: ActionDirectionVariant;
   actionApplied: boolean;
+  bufferedAction: TopActionType | null;
+  bufferedBackHeld: boolean;
+  bufferedTimer: number;
   spirit: number;
   specialBuffTimer: number;
 
@@ -113,6 +116,7 @@ export interface ArenaSimulation {
   clashState: ClashState;
   elapsed: number;
   lastAwakeningTime: number;
+  lastStrongClashTime: number;
   hitStopTimer: number;
   cinematicTimer: number;
   cinematicFocus: "p1" | "p2" | "center" | null;
@@ -242,6 +246,9 @@ export function createInitialSimulation(
       activeAction: null,
       actionVariant: "neutral",
       actionApplied: false,
+      bufferedAction: null,
+      bufferedBackHeld: false,
+      bufferedTimer: 0,
       spirit: 25,
       specialBuffTimer: 0,
       ringOut: false,
@@ -259,6 +266,7 @@ export function createInitialSimulation(
     clashState: {},
     elapsed: 0,
     lastAwakeningTime: -999,
+    lastStrongClashTime: -999,
     hitStopTimer: 0,
     cinematicTimer: 0,
     cinematicFocus: null,
@@ -454,6 +462,14 @@ function enterBladeAction(
   return true;
 }
 
+/** Advance real-time hit-stop freeze owned inside physics. */
+export function advanceHitStop(sim: ArenaSimulation, realDt: number): void {
+  const cap = Math.max(0.11, BATTLE_CONFIG.heavyHit.hitStopSec);
+  if (sim.hitStopTimer > 0) {
+    sim.hitStopTimer = Math.max(0, Math.min(cap, sim.hitStopTimer) - realDt);
+  }
+}
+
 /** Public helper for triggering Special cleanly via state machine. */
 export function triggerBladeSpecial(sim: ArenaSimulation, blade: BladeState, foe: BladeState): boolean {
   const cfg = getBladeCombatConfig(blade.build.layerId);
@@ -569,14 +585,43 @@ export function stepSimulation(
 
     b.lastHitAge += dt;
     b.specialBuffTimer = Math.max(0, b.specialBuffTimer - dt);
+    if (b.bufferedTimer > 0) {
+      b.bufferedTimer = Math.max(0, b.bufferedTimer - dt);
+      if (b.bufferedTimer === 0) {
+        b.bufferedAction = null;
+        b.bufferedBackHeld = false;
+      }
+    }
     const isAwakened = b.specialBuffTimer > 0;
     const rate = isAwakened ? activeCfg.awakening.cooldownRate : 1.0;
 
-    // 1. State machine input request (only when idle)
+    // 1. State machine input request + 0.15s input buffering while busy
     const requested = resolveRequestedInput(input, b, foe);
-    if (requested.action && b.state === "idle") {
-      if (enterBladeAction(sim, b, foe, activeCfg, requested.action, requested.variant)) {
-        if (requested.action === "special") {
+    if (requested.action && b.state !== "idle") {
+      b.bufferedAction = requested.action;
+      b.bufferedBackHeld = Boolean(input.backHeld);
+      b.bufferedTimer = 0.15;
+    }
+
+    let execAction = requested.action;
+    let execVariant = requested.variant;
+    if (!execAction && b.state === "idle" && b.bufferedAction && b.bufferedTimer > 0) {
+      const bufferedInput: ControlInput = {
+        ...input,
+        action: b.bufferedAction === "feint" ? "guard" : b.bufferedAction,
+        backHeld: b.bufferedBackHeld || b.bufferedAction === "feint",
+      };
+      const resolvedBuffered = resolveRequestedInput(bufferedInput, b, foe);
+      execAction = resolvedBuffered.action;
+      execVariant = resolvedBuffered.variant;
+    }
+
+    if (execAction && b.state === "idle") {
+      b.bufferedAction = null;
+      b.bufferedBackHeld = false;
+      b.bufferedTimer = 0;
+      if (enterBladeAction(sim, b, foe, activeCfg, execAction, execVariant)) {
+        if (execAction === "special") {
           specialsTriggered.push(b.id);
           specialTriggered = specialTriggered ?? b.id;
           comboTriggered = {
@@ -586,9 +631,9 @@ export function stepSimulation(
             shortEffect: "100 Spirit Ultimate",
             colorHex: activeLayer.emissiveColor,
           };
-        } else if (requested.action === "dash") {
+        } else if (execAction === "dash") {
           dashTriggered = b.id;
-          const v = getDashVariantConfig(activeCfg.actions.dash, requested.variant);
+          const v = getDashVariantConfig(activeCfg.actions.dash, execVariant);
           comboTriggered = {
             owner: b.id,
             kind: "dash",
@@ -596,12 +641,12 @@ export function stepSimulation(
             shortEffect: "25 Spirit Dash",
             colorHex: activeLayer.emissiveColor,
           };
-        } else if (requested.action === "feint" || requested.action === "guard") {
+        } else if (execAction === "feint" || execAction === "guard") {
           comboTriggered = {
             owner: b.id,
-            kind: requested.action,
-            moveName: requested.action === "feint" ? "Feint Back-Step" : "Guard Stance",
-            shortEffect: requested.action === "feint" ? "Beats Guard" : "Blocks Dash",
+            kind: execAction,
+            moveName: execAction === "feint" ? "Feint Back-Step" : "Guard Stance",
+            shortEffect: execAction === "feint" ? "Beats Guard" : "Blocks Dash",
             colorHex: activeLayer.emissiveColor,
           };
         }
@@ -738,18 +783,25 @@ export function stepSimulation(
       b.vz += tz * orbitalCurl * dt;
     }
 
-    // 5. Directional steering (disabled when stunned, damped during recover)
+    // 5. Directional momentum steering (arrows add force proportional to traction & mass, never instant snap)
     if (b.state !== "stunned") {
       const inputMag = Math.min(1, Math.hypot(input.moveX, input.moveZ));
       if (inputMag > 0.01 && b.rpm > 120) {
+        const dirX = input.moveX / Math.max(1, inputMag);
+        const dirZ = input.moveZ / Math.max(1, inputMag);
         const recoverScale = b.state === "recover" ? 0.45 : 1.0;
-        const speedAuthority =
-          (input.sharpControl ? 21.5 : 17.0) *
+        const massFactor = Math.max(0.82, Math.min(1.22, 62 / Math.max(40, b.m)));
+        const velDotDir = b.vx * dirX + b.vz * dirZ;
+        const counterTurnBoost = velDotDir < 0 ? 1.28 : 1.0;
+        const steerForce =
+          (input.sharpControl ? 23.0 : 18.0) *
           (0.65 + (b.stats.orbitalGrip / 1.5) * 0.55) *
-          (onFloor ? 1.0 : 0.65) *
+          massFactor *
+          counterTurnBoost *
+          (onFloor ? 1.0 : 0.55) *
           recoverScale;
-        b.vx += (input.moveX / Math.max(1, inputMag)) * inputMag * speedAuthority * dt;
-        b.vz += (input.moveZ / Math.max(1, inputMag)) * inputMag * speedAuthority * dt;
+        b.vx += dirX * inputMag * steerForce * dt;
+        b.vz += dirZ * inputMag * steerForce * dt;
       }
     }
 
@@ -1107,12 +1159,24 @@ export function stepSimulation(
         sim.hitStopTimer = 0.11;
         sim.cinematicTimer = 1.1;
         sim.cinematicFocus = "center";
-      } else if (isHeavyHit || triangleCounters.length > 0) {
-        sim.hitStopTimer = Math.max(sim.hitStopTimer, BATTLE_CONFIG.heavyHit.hitStopSec);
-      } else if (awkClashHitStop > 0) {
-        sim.hitStopTimer = awkClashHitStop;
-      } else if (isDashClash) {
-        sim.hitStopTimer = 0.012;
+      } else {
+        if (isStrongClash && sim.elapsed - sim.lastStrongClashTime >= BATTLE_CONFIG.clashCinematic.cooldownSec) {
+          sim.lastStrongClashTime = sim.elapsed;
+          const kuVy = BATTLE_CONFIG.clashCinematic.knockupVy;
+          b1.vy = Math.max(b1.vy, kuVy);
+          b2.vy = Math.max(b2.vy, kuVy);
+          b1.vx -= cNx * 2.2;
+          b1.vz -= cNz * 2.2;
+          b2.vx += cNx * 2.2;
+          b2.vz += cNz * 2.2;
+        }
+        if (isHeavyHit || triangleCounters.length > 0) {
+          sim.hitStopTimer = Math.max(sim.hitStopTimer, BATTLE_CONFIG.heavyHit.hitStopSec);
+        } else if (awkClashHitStop > 0) {
+          sim.hitStopTimer = awkClashHitStop;
+        } else if (isDashClash) {
+          sim.hitStopTimer = 0.012;
+        }
       }
 
       sim.clashCount += 1;

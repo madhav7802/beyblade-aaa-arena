@@ -21,6 +21,7 @@ import {
   BLADE_COLLISION_RADIUS,
   ControlInput,
   TopActionType,
+  advanceHitStop,
   computeAiInput,
   createInitialSimulation,
   getDishHeight,
@@ -971,16 +972,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       skipAwakeningRef.current = () => {
         if (!awakenSeq || !awakenSeq.active || awakenSeq.t >= 2.3) return;
         awakenSeq.t = 2.3;
-        const ab = awakenSeq.owner === "p1" ? simState.p1 : simState.p2;
-        const eb = awakenSeq.owner === "p1" ? simState.p2 : simState.p1;
-        if (!awakenSeq.strikeFired) {
-          awakenSeq.strikeFired = true;
-          const sdx = eb.x - ab.x;
-          const sdz = eb.z - ab.z;
-          const sd = Math.hypot(sdx, sdz) || 1;
-          ab.vx = (sdx / sd) * 14.5;
-          ab.vz = (sdz / sd) * 14.5;
-        }
+        awakenSeq.strikeFired = true;
         currentTimeScale = 1.0;
         setCutscene(null);
       };
@@ -1363,7 +1355,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const camLookCurrent = new THREE.Vector3(0, 0.35, 0);
     let camCurrentTilt = 0;
 
-    // Maps screen-space horizontal/vertical keys (-1..1) onto the active camera XZ plane
+    // Maps screen-space horizontal/vertical keys (-1..1) onto the active camera XZ plane (with Top-cam yaw fallback)
     const toCameraWorldMove = (rawX: number, rawY: number): [number, number] => {
       const mag = Math.hypot(rawX, rawY);
       if (mag < 0.001) return [0, 0];
@@ -1371,12 +1363,10 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       const ny = rawY / mag;
       camera.getWorldDirection(camDirVec);
       const fwdLen = Math.hypot(camDirVec.x, camDirVec.z);
-      const fwdX = fwdLen > 0.05 ? camDirVec.x / fwdLen : 0;
-      const fwdZ = fwdLen > 0.05 ? camDirVec.z / fwdLen : -1;
-      // Right vector on XZ plane = forward x up = (-fwdZ, fwdX)
+      const fwdX = fwdLen > 0.05 ? camDirVec.x / fwdLen : -Math.sin(orbitYawRef.current);
+      const fwdZ = fwdLen > 0.05 ? camDirVec.z / fwdLen : -Math.cos(orbitYawRef.current);
       const rightX = -fwdZ;
       const rightZ = fwdX;
-      // ny = -1 for Up/W (move away from camera), +1 for Down/S (move toward camera)
       return [rightX * nx - fwdX * ny, rightZ * nx - fwdZ * ny];
     };
 
@@ -1609,11 +1599,6 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
 
           if (!awakenSeq.strikeFired && rawP >= 0.22) {
             awakenSeq.strikeFired = true;
-            const sdx = enemyBlade.x - actorBlade.x;
-            const sdz = enemyBlade.z - actorBlade.z;
-            const sd = Math.hypot(sdx, sdz) || 1;
-            actorBlade.vx = (sdx / sd) * 14.5;
-            actorBlade.vz = (sdz / sd) * 14.5;
             soundEngine.playDash();
             triggerSpeedLines(360);
             fovKickTimer = 0.18;
@@ -1812,12 +1797,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           );
         }
 
-        // Fixed 1/120s physics timestep, max 5 steps per frame
+        // Fixed 1/120s physics timestep, max 5 steps per frame (VFX never mutates game state)
         if (!sim.finished) {
-          const hitStopCap = Math.max(0.11, BATTLE_CONFIG.heavyHit.hitStopSec);
-          if (sim.hitStopTimer > 0) {
-            sim.hitStopTimer = Math.max(0, Math.min(hitStopCap, sim.hitStopTimer) - rawDt);
-          }
+          advanceHitStop(sim, rawDt);
           physicsAccumulator = Math.min(CLASH_CFG.step * 5, physicsAccumulator + simFrameDt);
           let stepsRun = 0;
           while (physicsAccumulator >= CLASH_CFG.step && stepsRun < 5 && !sim.finished) {
@@ -1833,7 +1815,6 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               }
             );
             stepsRun += 1;
-            if (sim.hitStopTimer > hitStopCap) sim.hitStopTimer = hitStopCap;
 
             stepOut.clashes.forEach((c) => {
               spawnClashVfx(c.x, c.y, c.z, c.force, c.isBurst, c.isDashClash);
@@ -1843,12 +1824,10 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               const diveEnd = diveStart + BATTLE_CONFIG.awakening.strikeSec;
               if (awakenSeq && awakenSeq.active && awakenSeq.t >= diveStart && awakenSeq.t < diveEnd && !awakenSeq.strikeImpactDone) {
                 awakenSeq.strikeImpactDone = true;
-                sim.hitStopTimer = BATTLE_CONFIG.heavyHit.hitStopSec;
                 shakeIntensity = Math.max(shakeIntensity, reducedFlashRef.current ? 0.05 : 0.16);
                 spawnElementalBurst(c.x, c.y, c.z, awakenSeq.owner === "p1" ? p1Build.layerId : p2Build.layerId);
               }
               if (c.isHeavyHit && !c.isBurst) {
-                sim.hitStopTimer = Math.max(sim.hitStopTimer, BATTLE_CONFIG.heavyHit.hitStopSec);
                 shakeIntensity = Math.max(
                   shakeIntensity,
                   Math.min(reducedFlashRef.current ? 0.04 : 0.14, c.force * 0.11)
@@ -1902,16 +1881,6 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                   cz: c.z,
                   startYaw: orbitYawRef.current,
                 };
-                const kuVy = BATTLE_CONFIG.clashCinematic.knockupVy;
-                sim.p1.vy = Math.max(sim.p1.vy, kuVy);
-                sim.p2.vy = Math.max(sim.p2.vy, kuVy);
-                const kDx = sim.p2.x - sim.p1.x;
-                const kDz = sim.p2.z - sim.p1.z;
-                const kDist = Math.hypot(kDx, kDz) || 1;
-                sim.p1.vx -= (kDx / kDist) * 2.2;
-                sim.p1.vz -= (kDz / kDist) * 2.2;
-                sim.p2.vx += (kDx / kDist) * 2.2;
-                sim.p2.vz += (kDz / kDist) * 2.2;
                 spawnClashVfx(c.x, c.y + 0.12, c.z, 1.35, false, true);
               }
               if (c.isBurst) {
@@ -2755,10 +2724,11 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             const act = sim.p1.activeAction.toUpperCase();
             const phase = sim.p1.state.toUpperCase();
             const isGuard = sim.p1.activeAction === "guard";
+            const bufTag = sim.p1.bufferedAction ? ` · BUF:${sim.p1.bufferedAction.toUpperCase()}` : "";
             p1BuffBadgeRef.current.style.display = "inline-flex";
             p1BuffBadgeRef.current.style.borderColor = isGuard ? "#34d399" : "#38bdf8";
             p1BuffBadgeRef.current.style.color = isGuard ? "#d1fae5" : "#e0f2fe";
-            p1BuffBadgeRef.current.textContent = `${act} · ${phase} (${sim.p1.stateTimer.toFixed(2)}s)`;
+            p1BuffBadgeRef.current.textContent = `${act} · ${phase} (${sim.p1.stateTimer.toFixed(2)}s)${bufTag}`;
           } else {
             p1BuffBadgeRef.current.style.display = "none";
           }
