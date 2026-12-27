@@ -25,18 +25,17 @@ export type { ActionDirectionVariant, TopActionState, TopActionType };
 export interface ControlInput {
   moveX: number; // -1..1
   moveZ: number; // -1..1
-  /** Primary 3-action input (preferred). */
+  /** Primary 3-action input. */
   action?: "dash" | "guard" | "special" | null;
   /** True when holding Back relative to movement/opponent (turns Guard into Feint). */
   backHeld?: boolean;
-  /** Legacy input flags bridged to the 3 actions until Step 2 UI cleanup. */
-  dash: boolean;
+  /** Optional fallback fields for remote/legacy callers. */
+  dash?: boolean;
   jump?: boolean;
-  special: boolean;
+  special?: boolean;
   dashAimX?: number;
   dashAimZ?: number;
   sharpControl?: boolean;
-  comboMove?: ComboMoveKind | null;
 }
 
 export interface ComboTriggerEvent {
@@ -44,14 +43,6 @@ export interface ComboTriggerEvent {
   kind: ComboMoveKind;
   moveName: string;
   shortEffect: string;
-  colorHex: string;
-}
-
-export interface MeteorImpactEvent {
-  x: number;
-  y: number;
-  z: number;
-  owner: "p1" | "p2";
   colorHex: string;
 }
 
@@ -65,11 +56,6 @@ export interface ClashEvent {
   isDashClash: boolean;
   isHeavyHit: boolean;
   isStrongClash: boolean;
-}
-
-export interface TargetLockEvent {
-  owner: "p1" | "p2";
-  kind: "window_open" | "perfect_hit" | "early_hit" | "counter_hit" | "missed";
 }
 
 export interface TriangleCounterEvent {
@@ -112,35 +98,6 @@ export interface BladeState {
   actionApplied: boolean;
   spirit: number;
   specialBuffTimer: number;
-
-  // Step 1 read-only compatibility mirrors for ArenaViewport (removed in Step 2)
-  energy: number;
-  comboCount: number;
-  comboWindowTimer: number;
-  recentDamageTaken: number;
-  damageWindowTimer: number;
-  awakeningUnlocked: boolean;
-  awakeningReason: "3x COMBO" | "FAST HP DROP" | null;
-  dashCooldown: number;
-  dashActiveTimer: number;
-  railDashTimer: number;
-  railDashDir: number;
-  jumpCooldown: number;
-  specialActiveTimer: number;
-  specialCooldown: number;
-  surgeBuffTimer: number;
-  shieldBuffTimer: number;
-  comboArtCooldown: number;
-  meteorDiveActive: boolean;
-  aerialTargetTimer: number;
-  aerialLockDive: boolean;
-  targetLockWindowTimer: number;
-  targetLockPerfect: boolean;
-  counterLockWindowTimer: number;
-  counterLockActiveTimer: number;
-  counterCooldownTimer: number;
-  zigzagPhaseTimer: number;
-  zigzagCrossTriggered: boolean;
 
   ringOut: boolean;
   bursted: boolean;
@@ -287,33 +244,6 @@ export function createInitialSimulation(
       actionApplied: false,
       spirit: 25,
       specialBuffTimer: 0,
-      energy: 25,
-      comboCount: 0,
-      comboWindowTimer: 0,
-      recentDamageTaken: 0,
-      damageWindowTimer: 0,
-      awakeningUnlocked: false,
-      awakeningReason: null,
-      dashCooldown: 0,
-      dashActiveTimer: 0,
-      railDashTimer: 0,
-      railDashDir: 1,
-      jumpCooldown: 0,
-      specialActiveTimer: 0,
-      specialCooldown: 0,
-      surgeBuffTimer: 0,
-      shieldBuffTimer: 0,
-      comboArtCooldown: 0,
-      meteorDiveActive: false,
-      aerialTargetTimer: 0,
-      aerialLockDive: false,
-      targetLockWindowTimer: 0,
-      targetLockPerfect: false,
-      counterLockWindowTimer: 0,
-      counterLockActiveTimer: 0,
-      counterCooldownTimer: 0,
-      zigzagPhaseTimer: 0,
-      zigzagCrossTriggered: false,
       ringOut: false,
       bursted: false,
       aiAnglePhase: id === "p1" ? 0 : Math.PI,
@@ -344,34 +274,6 @@ function getDashVariantConfig(dashCfg: BladeDashConfig, variant: ActionDirection
   if (variant === "forward") return dashCfg.forward;
   if (variant === "side") return dashCfg.side;
   return dashCfg.neutral;
-}
-
-function syncCompatibilityMirrors(b: BladeState, cfg: BladeCombatConfig): void {
-  b.energy = Math.round(b.spirit);
-  b.awakeningUnlocked = b.spirit >= cfg.actions.special.spiritCost;
-  b.awakeningReason = null;
-  b.specialActiveTimer = b.specialBuffTimer;
-  b.dashActiveTimer =
-    b.state === "active" && (b.activeAction === "dash" || b.activeAction === "special")
-      ? b.stateTimer
-      : 0;
-  b.surgeBuffTimer =
-    b.state === "active" && (b.activeAction === "dash" || b.activeAction === "feint")
-      ? b.stateTimer
-      : 0;
-  b.shieldBuffTimer = b.state === "active" && b.activeAction === "guard" ? b.stateTimer : 0;
-  const variant = getDashVariantConfig(cfg.actions.dash, b.actionVariant);
-  b.railDashTimer =
-    b.state === "active" && b.activeAction === "dash" && variant.railOrbit ? b.stateTimer : 0;
-  b.dashCooldown = b.state !== "idle" || b.spirit < cfg.actions.dash.spiritCost ? 0.5 : 0;
-  b.specialCooldown = b.state !== "idle" || b.spirit < cfg.actions.special.spiritCost ? 1 : 0;
-  b.jumpCooldown = 0;
-  b.comboArtCooldown = 0;
-  b.targetLockWindowTimer = 0;
-  b.counterLockWindowTimer = 0;
-  b.aerialTargetTimer = 0;
-  b.counterLockActiveTimer = 0;
-  b.meteorDiveActive = false;
 }
 
 export function computeAiInput(
@@ -580,19 +482,15 @@ function resolveRequestedInput(
 
   let req: TopActionType | null = null;
   if (input.action === "special" || input.special) req = "special";
-  else if (input.action === "guard" || input.jump || input.comboMove === "counter_lock_intercept") {
+  else if (input.action === "guard" || input.jump) {
     req = isBack ? "feint" : "guard";
-  } else if (input.action === "dash" || input.dash || input.comboMove != null) {
+  } else if (input.action === "dash" || input.dash) {
     req = "dash";
   }
 
   if (req === "dash") {
-    if (dotForward >= 0.45 || input.comboMove === "signature_art" || input.comboMove === "meteor_strike") {
-      return { action: "dash", variant: "forward" };
-    }
-    if (dotSide >= 0.45 || input.comboMove === "zigzag_blitz") {
-      return { action: "dash", variant: "side" };
-    }
+    if (dotForward >= 0.45) return { action: "dash", variant: "forward" };
+    if (dotSide >= 0.45) return { action: "dash", variant: "side" };
     return { action: "dash", variant: "neutral" };
   }
 
@@ -613,16 +511,11 @@ export function stepSimulation(
   triangleCounters: TriangleCounterEvent[];
   specialTriggered: "p1" | "p2" | null;
   specialsTriggered: ("p1" | "p2")[];
-  awakeningUnlocked: "p1" | "p2" | null;
   dashTriggered: "p1" | "p2" | null;
-  jumpTriggered: "p1" | "p2" | null;
   comboTriggered: ComboTriggerEvent | null;
-  meteorImpacts: MeteorImpactEvent[];
-  targetLockEvent: TargetLockEvent | null;
 } {
   const clashes: ClashEvent[] = [];
   const triangleCounters: TriangleCounterEvent[] = [];
-  const meteorImpacts: MeteorImpactEvent[] = [];
   let specialTriggered: "p1" | "p2" | null = null;
   const specialsTriggered: ("p1" | "p2")[] = [];
   let dashTriggered: "p1" | "p2" | null = null;
@@ -634,12 +527,8 @@ export function stepSimulation(
       triangleCounters,
       specialTriggered,
       specialsTriggered,
-      awakeningUnlocked: null,
       dashTriggered,
-      jumpTriggered: null,
       comboTriggered,
-      meteorImpacts,
-      targetLockEvent: null,
     };
   }
 
@@ -655,12 +544,8 @@ export function stepSimulation(
       triangleCounters,
       specialTriggered,
       specialsTriggered,
-      awakeningUnlocked: null,
       dashTriggered,
-      jumpTriggered: null,
       comboTriggered,
-      meteorImpacts,
-      targetLockEvent: null,
     };
   }
 
@@ -679,7 +564,6 @@ export function stepSimulation(
       b.y += b.vy * dt;
       b.z += b.vz * dt;
       b.rpm = Math.max(0, b.rpm - 950 * dt);
-      syncCompatibilityMirrors(b, activeCfg);
       return;
     }
 
@@ -1000,8 +884,6 @@ export function stepSimulation(
       b.trail.unshift({ x: b.x, y: b.y + 0.04, z: b.z });
       if (b.trail.length > 26) b.trail.pop();
     }
-
-    syncCompatibilityMirrors(b, activeCfg);
   };
 
   updateBladeMotion(sim.p1, sim.p2, p1Input);
@@ -1249,9 +1131,6 @@ export function stepSimulation(
         isHeavyHit: isHeavyHit || triangleCounters.length > 0,
         isStrongClash,
       });
-
-      syncCompatibilityMirrors(b1, p1Cfg);
-      syncCompatibilityMirrors(b2, p2Cfg);
     }
   }
 
@@ -1300,11 +1179,7 @@ export function stepSimulation(
     triangleCounters,
     specialTriggered,
     specialsTriggered,
-    awakeningUnlocked: null,
     dashTriggered,
-    jumpTriggered: null,
     comboTriggered,
-    meteorImpacts,
-    targetLockEvent: null,
   };
 }
