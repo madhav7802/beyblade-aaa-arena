@@ -286,8 +286,18 @@ export const GarageView: React.FC<GarageViewProps> = ({ save, onUpdateSave }) =>
                     ) : null}
                   </div>
                   <p className="text-xs text-slate-400 mb-2">{layer.description}</p>
-                  <div className="text-[11px] text-amber-300 font-semibold flex items-center gap-1 mb-2">
-                    <Sparkles className="w-3 h-3 shrink-0" /> {layer.specialName}: {layer.specialDesc}
+                  <div className="text-[11px] text-amber-300 font-semibold flex items-start gap-1 mb-1">
+                    <Sparkles className="w-3 h-3 shrink-0 mt-0.5" />
+                    <span>
+                      {layer.specialName}: <span className="text-slate-300 font-normal">{layer.specialDesc}</span>
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-cyan-300 font-semibold flex items-start gap-1 mb-2">
+                    <Zap className="w-3 h-3 shrink-0 mt-0.5" />
+                    <span>
+                      Awakening Ability ({layer.awakeningAbilityName}):{" "}
+                      <span className="text-slate-300 font-normal">{layer.awakeningAbilityDesc}</span>
+                    </span>
                   </div>
                   {layer.cutsceneImage && (
                     <div className="relative h-14 rounded-lg overflow-hidden border border-slate-800">

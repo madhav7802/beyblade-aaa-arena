@@ -82,19 +82,19 @@
 @keyframes cutsceneBarIn {
   0% {
     opacity: 0;
-    transform: translateY(-50%) scaleY(0.15) skewX(-6deg);
+    transform: translateY(18px) skewX(-3deg);
   }
-  20% {
+  14% {
     opacity: 1;
-    transform: translateY(-50%) scaleY(1) skewX(-6deg);
+    transform: translateY(0) skewX(-3deg);
   }
-  85% {
+  84% {
     opacity: 1;
-    transform: translateY(-50%) scaleY(1) skewX(-6deg);
+    transform: translateY(0) skewX(-3deg);
   }
   100% {
     opacity: 0;
-    transform: translateY(-50%) scaleY(0.3) skewX(-6deg);
+    transform: translateY(12px) skewX(-3deg);
   }
 }
 
@@ -108,11 +108,11 @@
 }
 
 .animate-cutscene-bar {
-  animation: cutsceneBarIn 1.45s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: cutsceneBarIn 1.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .animate-cutscene-art {
-  animation: cutsceneArtZoom 1.45s ease-out forwards;
+  animation: cutsceneArtZoom 1.35s ease-out forwards;
 }
 
 .animate-pulse-glow {

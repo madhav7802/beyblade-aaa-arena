@@ -1,3 +1,5 @@
+import type { BladeConfig } from "@/schema/bladeConfig";
+
 export type BladeClass = "Attack" | "Defense" | "Stamina" | "Balance";
 
 export type GameMode =
@@ -30,7 +32,55 @@ export type SpecialMoveType =
   | "vortex_cyclone"
   | "chronos_equilibrium"
   | "thunder_uppercut"
-  | "void_drain";
+  | "void_drain"
+  | "molten_eruption";
+
+export type ComboMoveKind =
+  | "zigzag_blitz"
+  | "meteor_strike"
+  | "signature_art"
+  | "aerial_intercept"
+  | "target_lock_finisher"
+  | "counter_lock_intercept";
+
+export interface BladeComboMove {
+  kind: ComboMoveKind;
+  name: string;
+  comboKeys: string;
+  shortEffect: string;
+}
+
+export interface BladeMoveTuning {
+  zigzag: {
+    lateralSpeed: number;
+    forwardSpeed: number;
+    crossSpeed: number;
+    surgeSec: number;
+    shieldSec: number;
+    rpmBoost: number;
+    dmgBoostMult: number;
+  };
+  meteor: {
+    hopVy: number;
+    diveVx: number;
+    craterRadius: number;
+    craterBurstDmg: number;
+    craterRpmDmg: number;
+    craterKnockback: number;
+    pullInward: number;
+    rpmSteal: number;
+    selfRpmBoost: number;
+  };
+  aerial: {
+    vaultVy: number;
+    perfectVaultVy: number;
+    lockSpeed: number;
+    perfectLockSpeed: number;
+    diveVy: number;
+    launchRpmBoost: number;
+    hitPushScale: number;
+  };
+}
 
 export interface EnergyLayer {
   id: string;
@@ -54,6 +104,8 @@ export interface EnergyLayer {
   specialName: string;
   specialDesc: string;
   specialType: SpecialMoveType;
+  awakeningAbilityName: string;
+  awakeningAbilityDesc: string;
   unlockCost: number;
   description: string;
 }
@@ -97,6 +149,17 @@ export interface BladeBuild {
   discId: string;
   tipId: string;
   spinDirection: SpinDirection;
+  customColours?: {
+    primary: string;
+    secondary: string;
+    emissive: string;
+  };
+  customStats?: {
+    attack: number;
+    defense: number;
+    stamina: number;
+    burstResistance: number;
+  };
 }
 
 export interface UpgradeLevels {
@@ -190,6 +253,7 @@ export interface CareerSaveData {
   upgrades: UpgradeLevels;
   p1Build: BladeBuild;
   p2Build: BladeBuild;
+  activeBladeConfig?: BladeConfig;
   defeatedCareerIds: string[];
   stats: {
     wins: number;

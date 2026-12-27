@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { Suspense, lazy, useEffect, useState } from "react";
 import {
   CareerOpponent,
   CareerSaveData,
@@ -6,7 +6,15 @@ import {
   MatchResultSummary,
 } from "@/types/game";
 import { computeBuildPhysics, getLayerById } from "@/data/partsCatalog";
-import { applyXpAndLevel, loadSaveData, persistSaveData } from "@/store/gameState";
+import {
+  applyXpAndLevel,
+  loadSaveData,
+  persistSaveData,
+  readActiveBladeConfig,
+  writeBladeConfigToSave,
+} from "@/store/gameState";
+import { bladeConfigToBuild, buildToBladeConfig } from "@/schema/bladeConfig";
+import { isFeatureEnabled } from "@/config/featureFlags";
 import { soundEngine } from "@/audio/SoundEngine";
 import { GarageView } from "@/components/GarageView";
 import { QuickBattleView } from "@/components/QuickBattleView";
@@ -16,12 +24,14 @@ import { LocalMultiplayerView } from "@/components/LocalMultiplayerView";
 import { OnlinePvPView } from "@/components/OnlinePvPView";
 import { PracticeArenaView } from "@/components/PracticeArenaView";
 import { BladePreview3D } from "@/components/BladePreview3D";
+import { BeastCheckView } from "@/components/BeastCheckView";
 import {
   Coins,
   Cpu,
   Crown,
   Flame,
   Globe,
+  Hammer,
   Home,
   Music,
   Shield,
@@ -34,9 +44,15 @@ import {
   Wrench,
 } from "lucide-react";
 
-type ScreenId = "home" | "workshop" | GameMode;
+const LazyForgeView = lazy(() => import("@/components/ForgeView"));
+const LazySpiritOracleView = lazy(() => import("@/components/SpiritOracleView"));
+
+type ScreenId = "home" | "workshop" | "forge" | "oracle" | GameMode;
 
 export function App() {
+  if (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("beastCheck") === "1") {
+    return <BeastCheckView />;
+  }
   const [save, setSave] = useState<CareerSaveData>(() => loadSaveData());
   const [screen, setScreen] = useState<ScreenId>("home");
 
@@ -82,8 +98,14 @@ export function App() {
     recordMatchOutcome(res, opp.rewardCoins, opp.rewardXp, opp.id);
   };
 
-  const p1Physics = computeBuildPhysics(save.p1Build, save.upgrades);
-  const p1Layer = getLayerById(save.p1Build.layerId);
+  const forgeEnabled = isFeatureEnabled("theForge");
+  const oracleEnabled = isFeatureEnabled("spiritOracle");
+  const activeConfig = readActiveBladeConfig(save);
+  const battleBuild = bladeConfigToBuild(activeConfig);
+  const battleSave: CareerSaveData = { ...save, p1Build: battleBuild };
+
+  const p1Physics = computeBuildPhysics(battleBuild, save.upgrades);
+  const p1Layer = getLayerById(battleBuild.layerId);
 
   const navModes: Array<{
     id: ScreenId;
@@ -98,6 +120,8 @@ export function App() {
     { id: "online_pvp", label: "Online PvP", icon: Globe },
     { id: "practice", label: "Practice", icon: Cpu },
     { id: "workshop", label: "Workshop", icon: Wrench },
+    ...(forgeEnabled ? [{ id: "forge" as ScreenId, label: "THE FORGE", icon: Hammer }] : []),
+    ...(oracleEnabled ? [{ id: "oracle" as ScreenId, label: "SPIRIT", icon: Sparkles }] : []),
   ];
 
   const modeCards: Array<{
@@ -278,13 +302,13 @@ export function App() {
                         Active Tournament Loadout
                       </div>
                       <div className="font-display text-base font-black text-white">
-                        {save.p1Build.name}{" "}
+                        {battleBuild.name}{" "}
                         <span className="text-[11px] font-bold text-cyan-400 ml-1">
                           [{p1Physics.bladeClass} · {p1Physics.totalMassGrams}g]
                         </span>
                       </div>
                       <div className="text-[11px] text-slate-400 font-mono-tech">
-                        PWR {p1Physics.powerRank} · {p1Physics.maxRpm} RPM · {save.p1Build.spinDirection.toUpperCase()}
+                        PWR {p1Physics.powerRank} · {p1Physics.maxRpm} RPM · {battleBuild.spinDirection.toUpperCase()}
                       </div>
                     </div>
                   </div>
@@ -309,7 +333,7 @@ export function App() {
               </div>
 
               <div className="lg:col-span-5">
-                <BladePreview3D build={save.p1Build} heightClass="h-60 lg:h-68" />
+                <BladePreview3D build={battleBuild} heightClass="h-60 lg:h-68" />
               </div>
             </div>
 
@@ -360,18 +384,62 @@ export function App() {
           </div>
         )}
 
-        {screen === "workshop" && <GarageView save={save} onUpdateSave={setSave} />}
+        {screen === "workshop" && (
+          <GarageView
+            save={battleSave}
+            onUpdateSave={(next) =>
+              setSave({
+                ...next,
+                activeBladeConfig: buildToBladeConfig(next.p1Build, "catalog"),
+              })
+            }
+          />
+        )}
+
+        {screen === "forge" && forgeEnabled && (
+          <Suspense
+            fallback={
+              <div className="hud-chamfer bg-slate-900/90 border border-cyan-500/25 p-8 text-center text-xs font-display uppercase tracking-widest text-cyan-300">
+                Loading The Forge...
+              </div>
+            }
+          >
+            <LazyForgeView
+              save={battleSave}
+              activeConfig={activeConfig}
+              onSaveBladeConfig={(cfg) => setSave((prev) => writeBladeConfigToSave(prev, cfg))}
+              onEnterArena={() => setScreen("quick")}
+            />
+          </Suspense>
+        )}
+
+        {screen === "oracle" && oracleEnabled && (
+          <Suspense
+            fallback={
+              <div className="hud-chamfer bg-slate-900/90 border border-purple-500/25 p-8 text-center text-xs font-display uppercase tracking-widest text-purple-300">
+                Channeling Spirit Oracle...
+              </div>
+            }
+          >
+            <LazySpiritOracleView
+              save={battleSave}
+              activeConfig={activeConfig}
+              onSaveBladeConfig={(cfg) => setSave((prev) => writeBladeConfigToSave(prev, cfg))}
+              onEnterArena={() => setScreen("quick")}
+            />
+          </Suspense>
+        )}
 
         {screen === "quick" && (
           <QuickBattleView
-            save={save}
+            save={battleSave}
             onRecordMatch={(res, coins, xp) => recordMatchOutcome(res, coins, xp)}
           />
         )}
 
         {screen === "career" && (
           <CareerModeView
-            save={save}
+            save={battleSave}
             onCareerVictory={handleCareerVictory}
             onRecordLoss={(res) => recordMatchOutcome(res, 30, 25)}
           />
@@ -379,7 +447,7 @@ export function App() {
 
         {screen === "tournament" && (
           <TournamentModeView
-            save={save}
+            save={battleSave}
             onTournamentReward={(champion, res) => {
               if (res) {
                 recordMatchOutcome(
@@ -394,11 +462,11 @@ export function App() {
           />
         )}
 
-        {screen === "local_pvp" && <LocalMultiplayerView save={save} onUpdateSave={setSave} />}
+        {screen === "local_pvp" && <LocalMultiplayerView save={battleSave} onUpdateSave={setSave} />}
 
         {screen === "online_pvp" && (
           <OnlinePvPView
-            save={save}
+            save={battleSave}
             onRecordOnlineWin={(won) =>
               setSave((prev) =>
                 applyXpAndLevel(
@@ -418,7 +486,7 @@ export function App() {
           />
         )}
 
-        {screen === "practice" && <PracticeArenaView save={save} />}
+        {screen === "practice" && <PracticeArenaView save={battleSave} />}
       </main>
     </div>
   );

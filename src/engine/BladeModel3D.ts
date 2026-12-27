@@ -1,7 +1,20 @@
 import * as THREE from "three";
+import { GLTFLoader, type GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { mergeVertices, toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { BladeBuild } from "@/types/game";
 import { getDiscById, getLayerById, getTipById } from "@/data/partsCatalog";
-import { getBrushedMetalTexture, getRadialRoughnessTexture } from "@/engine/ArenaEnvironment";
+import {
+  getAttackDiscTexture,
+  getBrushedMetalTexture,
+  getEnergyLayerGrainTexture,
+  getGroundRuneTexture,
+  getKnurledSteelTexture,
+  getRadialRoughnessTexture,
+  getRubberGripTexture,
+  getSteelNormalMap,
+} from "@/engine/ArenaEnvironment";
+import { BeastSpiritRig, createBeastSpiritRig, getBladeVfxTheme } from "@/engine/BeastSpiritVFX";
+import { BATTLE_CONFIG } from "@/engine/battleConfig";
 
 export interface Blade3DRig {
   root: THREE.Group;
@@ -15,9 +28,26 @@ export interface Blade3DRig {
   electricArcs: THREE.Mesh[];
   sparkEmbers: THREE.Points | null;
   auraShell: THREE.Group;
+  auraShaderMat: THREE.ShaderMaterial;
+  updateAwakenedAura: (elapsedSec: number, rawDt: number, level: number) => void;
+  syncEnergy: (
+    elapsedSec: number,
+    rawDt: number,
+    simDt: number,
+    rpmNorm: number,
+    speedNorm: number,
+    surgeBoost: number,
+    spinSign: number,
+    awakened: boolean,
+    bursted: boolean,
+    isGrounded?: boolean
+  ) => void;
+  spiritHologram: BeastSpiritRig;
   dashEnergyGroup: THREE.Group;
+  dashShaderMat: THREE.ShaderMaterial;
   contactShadow: THREE.Mesh;
   ownerHalo: THREE.Group | null;
+  playerArrow: THREE.Group | null;
   outlineMeshes: THREE.Mesh[];
   dispose: () => void;
 }
@@ -25,6 +55,47 @@ export interface Blade3DRig {
 const textureLoader = new THREE.TextureLoader();
 const cachedTextures = new Map<string, THREE.Texture>();
 let cachedShadowTex: THREE.CanvasTexture | null = null;
+const bladeGltfCache = new Map<string, Promise<GLTF | null>>();
+
+const LAYER_GLB_URLS: Record<string, string> = {
+  inferno_drake: "/assets/models/blade-inferno-drake.glb",
+  aegis_leviathan: "/assets/models/blade-aegis-leviathan.glb",
+  vortex_garuda: "/assets/models/blade-vortex-garuda.glb",
+  chronos_valkyrie: "/assets/models/blade-chronos-prism.glb",
+  raijin_fang: "/assets/models/blade-raijin-fang.glb",
+  eclipse_scythe: "/assets/models/blade-eclipse-scythe.glb",
+  vulcan_torq: "/assets/models/blade-raijin-fang.glb",
+};
+
+const FULL_BODY_GLB_IDS = new Set<string>([
+  "inferno_drake",
+  "aegis_leviathan",
+  "vortex_garuda",
+  "chronos_valkyrie",
+  "raijin_fang",
+  "eclipse_scythe",
+  "vulcan_torq",
+]);
+
+function loadLayerBladeGltf(layerId: string): Promise<GLTF | null> {
+  if (typeof window === "undefined") return Promise.resolve(null);
+  const url = LAYER_GLB_URLS[layerId];
+  if (!url) return Promise.resolve(null);
+  let p = bladeGltfCache.get(url);
+  if (!p) {
+    const loader = new GLTFLoader();
+    p = loader.loadAsync(url).catch(() => null);
+    bladeGltfCache.set(url, p);
+  }
+  return p;
+}
+
+/** Preloads specific blade GLB models upfront (or all if omitted) so Arena & Previews render without mid-match stutter. */
+export function preloadAllBladeModels(layerIds?: string[]): Promise<void> {
+  if (typeof window === "undefined") return Promise.resolve();
+  const ids = layerIds && layerIds.length > 0 ? layerIds : Object.keys(LAYER_GLB_URLS);
+  return Promise.all(ids.map((id) => loadLayerBladeGltf(id))).then(() => undefined);
+}
 
 function getEmblemTexture(path?: string): THREE.Texture | null {
   if (!path) return null;
@@ -202,118 +273,457 @@ function createSculptedLockProng(): THREE.ExtrudeGeometry {
   return geo;
 }
 
+const creasedGlbGeoCache = new WeakMap<THREE.BufferGeometry, THREE.BufferGeometry>();
+
+/**
+ * Non-shrinking 2-pass Taubin surface smoothing grouped by quantized spatial coordinates
+ * (keeps UV seams watertight while eliminating high-frequency Hunyuan3D clay ripples).
+ */
+function smoothTaubinGeometry(
+  source: THREE.BufferGeometry,
+  passes = 2,
+  lambda = 0.42,
+  mu = -0.44
+): THREE.BufferGeometry {
+  const geo = source.clone();
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  if (!pos || pos.count < 4000) return geo;
+
+  const vCount = pos.count;
+  const idx = geo.index;
+  const keys = new Map<string, number>();
+  const posGroup = new Int32Array(vCount);
+  let gCnt = 0;
+
+  for (let i = 0; i < vCount; i++) {
+    const k = `${Math.round(pos.getX(i) * 1e4)}_${Math.round(pos.getY(i) * 1e4)}_${Math.round(
+      pos.getZ(i) * 1e4
+    )}`;
+    let g = keys.get(k);
+    if (g === undefined) {
+      g = gCnt++;
+      keys.set(k, g);
+    }
+    posGroup[i] = g;
+  }
+
+  const adj: Set<number>[] = Array.from({ length: gCnt }, () => new Set<number>());
+  const nTris = idx ? idx.count / 3 : Math.floor(vCount / 3);
+  for (let t = 0; t < nTris; t++) {
+    const a = posGroup[idx ? idx.getX(t * 3) : t * 3];
+    const b = posGroup[idx ? idx.getX(t * 3 + 1) : t * 3 + 1];
+    const c = posGroup[idx ? idx.getX(t * 3 + 2) : t * 3 + 2];
+    adj[a].add(b);
+    adj[a].add(c);
+    adj[b].add(a);
+    adj[b].add(c);
+    adj[c].add(a);
+    adj[c].add(b);
+  }
+
+  const gx = new Float32Array(gCnt);
+  const gy = new Float32Array(gCnt);
+  const gz = new Float32Array(gCnt);
+  const nx = new Float32Array(gCnt);
+  const ny = new Float32Array(gCnt);
+  const nz = new Float32Array(gCnt);
+  for (let i = 0; i < vCount; i++) {
+    const g = posGroup[i];
+    gx[g] = pos.getX(i);
+    gy[g] = pos.getY(i);
+    gz[g] = pos.getZ(i);
+  }
+
+  const step = (factor: number) => {
+    for (let g = 0; g < gCnt; g++) {
+      const nb = adj[g];
+      if (nb.size === 0) {
+        nx[g] = gx[g];
+        ny[g] = gy[g];
+        nz[g] = gz[g];
+        continue;
+      }
+      let sx = 0;
+      let sy = 0;
+      let sz = 0;
+      nb.forEach((j) => {
+        sx += gx[j];
+        sy += gy[j];
+        sz += gz[j];
+      });
+      const inv = 1 / nb.size;
+      nx[g] = gx[g] + factor * (sx * inv - gx[g]);
+      ny[g] = gy[g] + factor * (sy * inv - gy[g]);
+      nz[g] = gz[g] + factor * (sz * inv - gz[g]);
+    }
+    gx.set(nx);
+    gy.set(ny);
+    gz.set(nz);
+  };
+
+  for (let p = 0; p < passes; p++) {
+    step(lambda);
+    step(mu);
+  }
+
+  for (let i = 0; i < vCount; i++) {
+    const g = posGroup[i];
+    pos.setXYZ(i, gx[g], gy[g], gz[g]);
+  }
+  pos.needsUpdate = true;
+  return geo;
+}
+
+function getCreasedGlbGeo(geo: THREE.BufferGeometry, creaseAngle = Math.PI / 5.2): THREE.BufferGeometry {
+  if (geo.attributes.normal) return geo;
+  const cached = creasedGlbGeoCache.get(geo);
+  if (cached) return cached;
+  const posCount = geo.attributes.position?.count ?? 0;
+  const preSmoothed = posCount >= 4000 ? smoothTaubinGeometry(geo, 2, 0.42, -0.44) : geo;
+  const creased = toCreasedNormals(preSmoothed, creaseAngle);
+  if (preSmoothed !== geo) preSmoothed.dispose();
+  // Re-index smoothed faces so GPU vertex transforms stay ~35k instead of ~200k unindexed vertices
+  const smoothed = mergeVertices(creased, 1e-4);
+  creased.dispose();
+  smoothed.computeBoundingBox();
+  smoothed.computeBoundingSphere();
+  smoothed.userData.sharedAssetGeo = true;
+  creasedGlbGeoCache.set(geo, smoothed);
+  return smoothed;
+}
+
+function createSculptedLugGeo(style: string): THREE.ExtrudeGeometry {
+  const s = new THREE.Shape();
+  if (style === "quad_hammers") {
+    s.moveTo(-0.18, -0.15);
+    s.lineTo(0.18, -0.12);
+    s.lineTo(0.22, 0.14);
+    s.lineTo(-0.14, 0.16);
+  } else if (style === "aerodynamic_fins") {
+    s.moveTo(-0.08, -0.12);
+    s.quadraticCurveTo(0.12, -0.15, 0.22, 0.04);
+    s.quadraticCurveTo(0.08, 0.16, -0.09, 0.11);
+  } else if (style === "eccentric_star") {
+    s.moveTo(-0.11, -0.14);
+    s.lineTo(0.15, -0.08);
+    s.lineTo(0.20, 0.05);
+    s.lineTo(0.04, 0.14);
+    s.lineTo(-0.12, 0.09);
+  } else {
+    s.moveTo(-0.10, -0.12);
+    s.lineTo(0.11, -0.10);
+    s.lineTo(0.14, 0.0);
+    s.lineTo(0.11, 0.10);
+    s.lineTo(-0.10, 0.12);
+  }
+  s.closePath();
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: style === "quad_hammers" ? 0.115 : 0.092,
+    bevelEnabled: true,
+    bevelSegments: 3,
+    steps: 1,
+    bevelSize: 0.016,
+    bevelThickness: 0.016,
+  });
+  geo.rotateX(Math.PI / 2);
+  return geo;
+}
+
 export function createBlade3DRig(
   build: BladeBuild,
-  ownerRole?: "player" | "enemy"
+  ownerRole?: "player" | "enemy",
+  colorOverrides?: { primary?: string; secondary?: string; emissive?: string }
 ): Blade3DRig {
   const layer = getLayerById(build.layerId);
   const disc = getDiscById(build.discId);
   const tip = getTipById(build.tipId);
 
+  const primaryCol = new THREE.Color(colorOverrides?.primary ?? layer.primaryColor);
+  const secondaryCol = new THREE.Color(colorOverrides?.secondary ?? layer.secondaryColor);
+  const emissiveCol = new THREE.Color(colorOverrides?.emissive ?? layer.emissiveColor);
+  const isDistinctVulcanTint = build.layerId === "vulcan_torq";
+  const hasCustomPrimary =
+    isDistinctVulcanTint ||
+    (Boolean(colorOverrides?.primary) &&
+      colorOverrides?.primary?.toLowerCase() !== layer.primaryColor.toLowerCase());
+  const hasCustomSecondary =
+    isDistinctVulcanTint ||
+    (Boolean(colorOverrides?.secondary) &&
+      colorOverrides?.secondary?.toLowerCase() !== layer.secondaryColor.toLowerCase());
+
   const brushedTex = getBrushedMetalTexture();
   const radialRoughTex = getRadialRoughnessTexture();
+  const knurlTex = getKnurledSteelTexture();
+  const steelNormalTex = getSteelNormalMap();
+  const layerGrainTex = getEnergyLayerGrainTexture();
+  const discFaceTex = getAttackDiscTexture(disc.color, disc.accentColor);
+  const rubberGripTex = getRubberGripTexture(tip.color);
 
   const root = new THREE.Group();
   const spinner = new THREE.Group();
   root.add(spinner);
 
   const layerGroup = new THREE.Group();
+  const procLayerGroup = new THREE.Group();
+  const glbLayerGroup = new THREE.Group();
+  glbLayerGroup.visible = false;
   const discGroup = new THREE.Group();
   const tipGroup = new THREE.Group();
   spinner.add(tipGroup, discGroup, layerGroup);
 
-  const primaryCol = new THREE.Color(layer.primaryColor);
-  const secondaryCol = new THREE.Color(layer.secondaryColor);
-  const emissiveCol = new THREE.Color(layer.emissiveColor);
+  const glbUrl = LAYER_GLB_URLS[build.layerId];
+  if (glbUrl) {
+    void loadLayerBladeGltf(build.layerId).then((gltf) => {
+      if (!gltf || !gltf.scene) return;
+      const cloned = gltf.scene.clone(true);
+      const upgradeGlbMat = (srcMat: THREE.Material): THREE.Material => {
+        if (!srcMat) return srcMat;
+        const std = srcMat as THREE.MeshStandardMaterial;
+        const matName = std.name || "";
 
-  const layerMat = new THREE.MeshPhysicalMaterial({
+        if (matName === "ClearDome") {
+          return new THREE.MeshPhysicalMaterial({
+            color: 0xffffff,
+            transparent: true,
+            opacity: 0.10,
+            roughness: 0.08,
+            metalness: 0.02,
+            ior: 1.44,
+            reflectivity: 0.34,
+            clearcoat: 0.22,
+            clearcoatRoughness: 0.10,
+            envMapIntensity: 0.34,
+            depthWrite: false,
+          });
+        }
+
+        if (matName === "HunyuanChipEmblem") {
+          // Bind this blade's assigned Spirit Chip Emblem sharply beneath the clear lens dome
+          const assignedChipTex = getEmblemTexture(layer.chipTexture ?? layer.emblemTexture) ?? std.map ?? null;
+          if (assignedChipTex) assignedChipTex.anisotropy = 8;
+          return new THREE.MeshStandardMaterial({
+            map: assignedChipTex,
+            emissiveMap: assignedChipTex,
+            emissive: new THREE.Color(0xffffff),
+            emissiveIntensity: 0.10,
+            color: new THREE.Color(0xffffff),
+            metalness: 0.08,
+            roughness: 0.34,
+            envMapIntensity: 0.62,
+          });
+        }
+
+        if (matName.startsWith("CoreLayer_")) {
+          const isAccentSub =
+            matName.includes("vents") || matName.includes("fins") || matName.includes("crystals");
+          const coreCol = std.color ? std.color.clone() : secondaryCol.clone();
+          if (hasCustomSecondary) coreCol.lerp(secondaryCol, 0.72);
+          return new THREE.MeshStandardMaterial({
+            color: coreCol,
+            emissive: isAccentSub ? coreCol.clone() : emissiveCol.clone(),
+            emissiveIntensity: isAccentSub ? 0.24 : 0.04,
+            metalness: 0.14,
+            roughness: Math.max(std.roughness ?? 0.26, 0.22),
+            roughnessMap: layerGrainTex,
+            transparent: Boolean(std.transparent),
+            opacity: std.opacity ?? 1.0,
+            side: std.transparent ? THREE.DoubleSide : THREE.FrontSide,
+            envMapIntensity: 0.78,
+          });
+        }
+
+        if (matName.startsWith("CNCTip_")) {
+          const tipCol = std.color ? std.color.clone() : new THREE.Color(0x94a3b8);
+          return new THREE.MeshStandardMaterial({
+            color: tipCol,
+            metalness: Math.max(std.metalness ?? 0.84, 0.84),
+            roughness: Math.max(std.roughness ?? 0.28, 0.26),
+            normalMap: steelNormalTex,
+            normalScale: new THREE.Vector2(0.24, 0.24),
+            bumpMap: knurlTex,
+            bumpScale: 0.014,
+            envMapIntensity: 0.86,
+          });
+        }
+
+        if (matName.startsWith("CNCDisc")) {
+          const discCol = std.color ? std.color.clone() : new THREE.Color(0x475569);
+          return new THREE.MeshStandardMaterial({
+            color: discCol,
+            map: discFaceTex,
+            metalness: Math.max(std.metalness ?? 0.80, 0.80),
+            roughness: Math.max(std.roughness ?? 0.28, 0.26),
+            normalMap: steelNormalTex,
+            normalScale: new THREE.Vector2(0.22, 0.22),
+            roughnessMap: radialRoughTex,
+            envMapIntensity: 0.86,
+          });
+        }
+
+        if (
+          matName.startsWith("BrushedArmorTop_") ||
+          matName.startsWith("ArmorRimMetal_") ||
+          matName.startsWith("TopProjected_") ||
+          matName === "GoldKatanaHilt" ||
+          matName === "CenterLockBezel"
+        ) {
+          const armorCol = std.color ? std.color.clone() : primaryCol.clone();
+          if (hasCustomPrimary) armorCol.lerp(primaryCol, 0.56);
+          // Lift ultra-dark gunmetal floor slightly so armor bevels catch crisp rim speculars without crushing black
+          if (!std.map) {
+            const lum = armorCol.r * 0.299 + armorCol.g * 0.587 + armorCol.b * 0.114;
+            if (lum < 0.09) armorCol.offsetHSL(0, 0, 0.14);
+          }
+          if (std.map) std.map.anisotropy = 8;
+          const isProjected = matName.startsWith("TopProjected_");
+          const isGoldAccent = matName === "GoldKatanaHilt" || matName === "CenterLockBezel";
+          return new THREE.MeshStandardMaterial({
+            color: armorCol,
+            map: std.map ?? null,
+            roughnessMap: std.roughnessMap ?? layerGrainTex,
+            metalnessMap: std.metalnessMap ?? null,
+            metalness: isProjected ? 0.54 : isGoldAccent ? 0.80 : Math.min(0.76, Math.max(0.64, std.metalness ?? 0.72)),
+            roughness: isProjected ? 0.30 : 0.26,
+            normalMap: isProjected ? null : steelNormalTex,
+            normalScale: new THREE.Vector2(0.12, 0.12),
+            envMapIntensity: 0.84,
+            emissiveMap: std.map ?? null,
+            emissive: std.map ? new THREE.Color(0xffffff) : armorCol.clone(),
+            emissiveIntensity: std.map ? 0.03 : 0.05,
+          });
+        }
+
+        const clonedMat = std.clone();
+        if (clonedMat.map) {
+          clonedMat.map.anisotropy = 8;
+        }
+        clonedMat.roughness = Math.max(std.roughness ?? 0.34, 0.22);
+        clonedMat.envMapIntensity = 1.45;
+        return clonedMat;
+      };
+      cloned.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const m = obj as THREE.Mesh;
+          const primaryMatName = Array.isArray(m.material) ? m.material[0]?.name : m.material?.name;
+          // Swap low-poly baked GLB disc/tip placeholders for customizable high-detail sculpted discGroup + tipGroup
+          if (
+            FULL_BODY_GLB_IDS.has(build.layerId) &&
+            primaryMatName &&
+            (primaryMatName.startsWith("CNCDisc") || primaryMatName.startsWith("CNCTip"))
+          ) {
+            m.visible = false;
+            return;
+          }
+          if (m.geometry) {
+            const isDome = primaryMatName?.startsWith("ClearDome");
+            m.geometry = getCreasedGlbGeo(m.geometry, isDome ? Math.PI / 2.2 : Math.PI / 5.2);
+          }
+          m.userData.sharedAssetGeo = true;
+          // Avoid 130k shadow-map triangle draws/frame; discGroup + tipGroup + contactShadow provide soft ground shadows
+          m.castShadow = false;
+          m.receiveShadow = true;
+          if (Array.isArray(m.material)) {
+            m.material = m.material.map((mat) => upgradeGlbMat(mat));
+          } else if (m.material) {
+            m.material = upgradeGlbMat(m.material);
+          }
+        }
+      });
+      glbLayerGroup.add(cloned);
+      glbLayerGroup.visible = true;
+      procLayerGroup.visible = false;
+    });
+  }
+
+  // fallback primary/secondary/emissive already resolved above from colorOverrides or layer defaults
+  const layerMat = new THREE.MeshStandardMaterial({
     color: primaryCol,
     metalness: 0.78,
-    roughness: 0.24,
-    roughnessMap: radialRoughTex,
-    clearcoat: 0.9,
-    clearcoatRoughness: 0.1,
-    envMapIntensity: 1.55,
-    emissive: emissiveCol,
-    emissiveIntensity: 0.10,
-  });
-
-  // Glossy Iridescent Polycarbonate Sub-Frame (zero full-scene transmission render pass overhead)
-  const polycarbonateMat = new THREE.MeshPhysicalMaterial({
-    color: secondaryCol,
-    metalness: 0.52,
-    roughness: 0.14,
-    transparent: true,
-    opacity: 0.94,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.06,
-    iridescence: 0.42,
-    envMapIntensity: 1.7,
-    emissive: emissiveCol,
-    emissiveIntensity: 0.14,
-  });
-
-  const chromeMat = new THREE.MeshPhysicalMaterial({
-    color: 0xdbeafe,
-    metalness: 0.96,
-    roughness: 0.14,
-    bumpMap: brushedTex,
+    roughness: 0.28,
+    normalMap: steelNormalTex,
+    normalScale: new THREE.Vector2(0.28, 0.28),
+    roughnessMap: layerGrainTex,
+    bumpMap: layerGrainTex,
     bumpScale: 0.008,
-    clearcoat: 0.8,
-    envMapIntensity: 1.8,
+    envMapIntensity: 0.92,
+    emissive: emissiveCol,
+    emissiveIntensity: 0.06,
   });
 
-  const goldTrimMat = new THREE.MeshPhysicalMaterial({
-    color: 0xd9ad42,
-    metalness: 0.92,
-    roughness: 0.20,
+  // Satin Iridescent Polycarbonate Sub-Frame (controlled specular without white glare)
+  const polycarbonateMat = new THREE.MeshStandardMaterial({
+    color: secondaryCol,
+    metalness: 0.36,
+    roughness: 0.22,
+    roughnessMap: layerGrainTex,
+    transparent: true,
+    opacity: 0.95,
+    envMapIntensity: 0.88,
+    emissive: emissiveCol,
+    emissiveIntensity: 0.08,
+  });
+
+  const chromeMat = new THREE.MeshStandardMaterial({
+    color: 0x8ea0b8,
+    metalness: 0.88,
+    roughness: 0.24,
+    normalMap: steelNormalTex,
+    normalScale: new THREE.Vector2(0.30, 0.30),
+    bumpMap: brushedTex,
+    bumpScale: 0.01,
+    roughnessMap: radialRoughTex,
+    envMapIntensity: 0.95,
+  });
+
+  const goldTrimMat = new THREE.MeshStandardMaterial({
+    color: 0xd9ab3e,
+    metalness: 0.86,
+    roughness: 0.24,
+    normalMap: steelNormalTex,
+    normalScale: new THREE.Vector2(0.28, 0.28),
+    bumpMap: brushedTex,
+    bumpScale: 0.01,
+    roughnessMap: radialRoughTex,
+    envMapIntensity: 0.96,
+  });
+
+  const deepPurpleAlloyMat = new THREE.MeshStandardMaterial({
+    color: 0x4c1d95,
+    metalness: 0.45,
+    roughness: 0.22,
+    roughnessMap: layerGrainTex,
+    envMapIntensity: 0.90,
+    emissive: 0x2e1065,
+    emissiveIntensity: 0.08,
+  });
+
+  const gunmetalMat = new THREE.MeshStandardMaterial({
+    color: 0x273244,
+    metalness: 0.88,
+    roughness: 0.28,
+    normalMap: steelNormalTex,
+    normalScale: new THREE.Vector2(0.30, 0.30),
     bumpMap: brushedTex,
     bumpScale: 0.012,
-    roughnessMap: radialRoughTex,
-    clearcoat: 0.90,
-    clearcoatRoughness: 0.10,
-    envMapIntensity: 1.95,
+    envMapIntensity: 0.92,
   });
 
-  const deepPurpleAlloyMat = new THREE.MeshPhysicalMaterial({
-    color: 0x4c1d95,
-    metalness: 0.72,
-    roughness: 0.24,
-    bumpMap: brushedTex,
-    bumpScale: 0.01,
-    clearcoat: 0.85,
-    clearcoatRoughness: 0.12,
-    envMapIntensity: 1.65,
-    emissive: 0x3b0764,
-    emissiveIntensity: 0.22,
-  });
-
-  const gunmetalMat = new THREE.MeshPhysicalMaterial({
-    color: 0x1e293b,
-    metalness: 0.90,
-    roughness: 0.28,
-    envMapIntensity: 1.5,
-  });
-
-  const subChassisMat = new THREE.MeshPhysicalMaterial({
+  const subChassisMat = new THREE.MeshStandardMaterial({
     color: secondaryCol,
-    metalness: 0.68,
-    roughness: 0.22,
-    bumpMap: brushedTex,
-    bumpScale: 0.01,
-    clearcoat: 0.88,
-    clearcoatRoughness: 0.10,
-    envMapIntensity: 1.65,
+    metalness: 0.20,
+    roughness: 0.24,
+    roughnessMap: layerGrainTex,
+    envMapIntensity: 0.82,
     emissive: secondaryCol,
-    emissiveIntensity: 0.18,
+    emissiveIntensity: 0.05,
   });
 
   const neonTrimMat = new THREE.MeshStandardMaterial({
     color: emissiveCol,
     emissive: emissiveCol,
-    emissiveIntensity: 0.68,
-    metalness: 0.25,
-    roughness: 0.18,
+    emissiveIntensity: 0.34,
+    metalness: 0.22,
+    roughness: 0.24,
   });
 
   const darkOutlineMat = new THREE.MeshBasicMaterial({
@@ -321,32 +731,46 @@ export function createBlade3DRig(
     side: THREE.BackSide,
   });
 
-  const discMat = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(disc.color),
-    metalness: 0.94,
-    roughness: 0.18,
-    bumpMap: brushedTex,
-    bumpScale: 0.015,
-    clearcoat: 0.5,
-    envMapIntensity: 2.0,
+  // === PART 2 MATERIAL: Smooth CNC Machined Attack / Forge Disc (zero side-wall speckle) ===
+  const discMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: discFaceTex,
+    metalness: 0.84,
+    roughness: 0.26,
+    roughnessMap: radialRoughTex,
+    envMapIntensity: 0.88,
   });
 
   const discAccentMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(disc.accentColor),
     emissive: new THREE.Color(disc.accentColor),
-    emissiveIntensity: 0.52,
-    metalness: 0.65,
-    roughness: 0.22,
+    emissiveIntensity: 0.20,
+    metalness: 0.58,
+    roughness: 0.26,
+    envMapIntensity: 0.80,
   });
 
-  const tipMat = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(tip.color),
-    metalness: tip.tipStyle === "metal_ball" ? 0.94 : 0.22,
-    roughness: tip.tipStyle === "rubber_flat" ? 0.72 : 0.2,
-    clearcoat: tip.tipStyle === "rubber_flat" ? 0.05 : 0.85,
-    envMapIntensity: 1.4,
+  // === PART 3 MATERIAL: Textured Rubber / Knurled Steel Performance Tip ===
+  const isRubberTip = tip.tipStyle === "rubber_flat" || tip.tipStyle === "xtreme_star";
+  const tipMat = new THREE.MeshStandardMaterial({
+    color: isRubberTip ? 0xffffff : new THREE.Color(tip.color),
+    map: isRubberTip ? rubberGripTex : undefined,
+    metalness: tip.tipStyle === "metal_ball" ? 0.90 : isRubberTip ? 0.04 : 0.48,
+    roughness: isRubberTip ? 0.72 : 0.24,
+    bumpMap: isRubberTip ? rubberGripTex : undefined,
+    bumpScale: isRubberTip ? 0.010 : 0,
+    envMapIntensity: isRubberTip ? 0.45 : 0.88,
     emissive: new THREE.Color(tip.color),
-    emissiveIntensity: 0.16,
+    emissiveIntensity: 0.04,
+  });
+
+  const knurledSteelMat = new THREE.MeshStandardMaterial({
+    color: 0x94a3b8,
+    metalness: 0.88,
+    roughness: 0.26,
+    bumpMap: knurlTex,
+    bumpScale: 0.010,
+    envMapIntensity: 0.90,
   });
 
   const outlineMeshes: THREE.Mesh[] = [];
@@ -365,13 +789,14 @@ export function createBlade3DRig(
     outlineMeshes.push(outline);
   };
 
-  // === 1. PERFORMANCE TIP ASSEMBLY (48-seg sculpted Lathe ratchet + vertical-fluted anime bit) ===
+  // === 1. PERFORMANCE TIP ASSEMBLY (Stepped Lock Collar + Knurled Steel Barrel + Fluted Gear Ribs + Textured Driver) ===
   const ratchetProfile = [
-    new THREE.Vector2(0.18, 0.165),
-    new THREE.Vector2(0.25, 0.19),
-    new THREE.Vector2(0.31, 0.235),
-    new THREE.Vector2(0.28, 0.25),
-    new THREE.Vector2(0.18, 0.25),
+    new THREE.Vector2(0.18, 0.175),
+    new THREE.Vector2(0.255, 0.195),
+    new THREE.Vector2(0.32, 0.245),
+    new THREE.Vector2(0.33, 0.285),
+    new THREE.Vector2(0.22, 0.295),
+    new THREE.Vector2(0.17, 0.275),
   ];
   const tipCollar = new THREE.Mesh(
     new THREE.LatheGeometry(ratchetProfile, 36),
@@ -380,85 +805,178 @@ export function createBlade3DRig(
   registerShadowMesh(tipCollar);
   tipGroup.add(tipCollar);
 
-  // 14 crisp vertical gear flutes around bit shaft
+  // Knurled machined steel upper driver barrel + chamfered retention lip
+  const knurledBarrel = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.195, 0.17, 0.11, 32),
+    knurledSteelMat
+  );
+  knurledBarrel.position.y = 0.145;
+  registerShadowMesh(knurledBarrel);
+  tipGroup.add(knurledBarrel);
+
+  // 14 crisp vertical gear splines around bit shaft
   const fluteMat =
     layer.shapeStyle === "serrated_drake" ||
     layer.shapeStyle === "prism_star" ||
     layer.shapeStyle === "fang_valkyrie"
       ? goldTrimMat
-      : tipMat;
+      : knurledSteelMat;
   for (let f = 0; f < 14; f++) {
     const fa = (f / 14) * Math.PI * 2;
-    const flute = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.115, 0.040), fluteMat);
-    flute.position.set(Math.cos(fa) * 0.195, 0.155, Math.sin(fa) * 0.195);
+    const flute = new THREE.Mesh(new THREE.BoxGeometry(0.030, 0.125, 0.042), fluteMat);
+    flute.position.set(Math.cos(fa) * 0.20, 0.165, Math.sin(fa) * 0.20);
     flute.rotation.y = -fa;
     tipGroup.add(flute);
   }
 
   if (tip.tipStyle === "rubber_flat" || tip.tipStyle === "xtreme_star") {
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.20, 0.17, 16), tipMat);
-    shaft.position.y = 0.095;
-    addWithOutline(tipGroup, shaft);
-    const gripRing = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.025, 8, 20), chromeMat);
+    const driverShroud = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.195, 0.172, 0.068, 24),
+      knurledSteelMat
+    );
+    driverShroud.position.y = 0.148;
+    registerShadowMesh(driverShroud);
+    tipGroup.add(driverShroud);
+
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.215, 0.145, 24), tipMat);
+    shaft.position.y = 0.075;
+    registerShadowMesh(shaft);
+    tipGroup.add(shaft);
+    const gripRing = new THREE.Mesh(new THREE.TorusGeometry(0.198, 0.022, 10, 28), knurledSteelMat);
     gripRing.rotation.x = Math.PI / 2;
-    gripRing.position.y = 0.04;
+    gripRing.position.y = 0.042;
     tipGroup.add(gripRing);
 
     if (tip.tipStyle === "xtreme_star") {
       for (let i = 0; i < 8; i++) {
-        const tooth = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.11, 0.10), tipMat);
+        const tooth = new THREE.Mesh(new THREE.BoxGeometry(0.050, 0.095, 0.095), tipMat);
         const a = (i / 8) * Math.PI * 2;
-        tooth.position.set(Math.cos(a) * 0.20, 0.08, Math.sin(a) * 0.20);
+        tooth.position.set(Math.cos(a) * 0.205, 0.070, Math.sin(a) * 0.205);
         tooth.rotation.y = -a;
         tipGroup.add(tooth);
       }
     }
   } else if (tip.tipStyle === "wide_defense") {
-    const dishGuard = new THREE.Mesh(new THREE.ConeGeometry(0.38, 0.20, 20), tipMat);
+    const dishGuard = new THREE.Mesh(new THREE.ConeGeometry(0.39, 0.20, 28), tipMat);
     dishGuard.rotation.x = Math.PI;
     dishGuard.position.y = 0.10;
-    addWithOutline(tipGroup, dishGuard);
-    const guardRim = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.028, 8, 24), chromeMat);
+    registerShadowMesh(dishGuard);
+    tipGroup.add(dishGuard);
+    const defenseNub = new THREE.Mesh(new THREE.SphereGeometry(0.065, 16, 12), chromeMat);
+    defenseNub.position.y = 0.022;
+    tipGroup.add(defenseNub);
+    const guardRim = new THREE.Mesh(new THREE.TorusGeometry(0.37, 0.028, 10, 32), chromeMat);
     guardRim.rotation.x = Math.PI / 2;
-    guardRim.position.y = 0.18;
+    guardRim.position.y = 0.185;
     tipGroup.add(guardRim);
+    for (let r = 0; r < 6; r++) {
+      const ra = (r / 6) * Math.PI * 2;
+      const rib = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.024, 0.036), knurledSteelMat);
+      rib.position.set(Math.cos(ra) * 0.24, 0.155, Math.sin(ra) * 0.24);
+      rib.rotation.y = -ra;
+      tipGroup.add(rib);
+    }
   } else if (tip.tipStyle === "bearing_sharp") {
-    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.23, 20), tipMat);
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.185, 0.22, 24), tipMat);
     cone.rotation.x = Math.PI;
-    cone.position.y = 0.115;
-    addWithOutline(tipGroup, cone);
-    const bearingRing = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.024, 8, 16), chromeMat);
-    bearingRing.rotation.x = Math.PI / 2;
-    bearingRing.position.y = 0.15;
-    tipGroup.add(bearingRing);
+    cone.position.y = 0.11;
+    registerShadowMesh(cone);
+    tipGroup.add(cone);
+    const bearingRace = new THREE.Mesh(new THREE.TorusGeometry(0.155, 0.022, 10, 24), chromeMat);
+    bearingRace.rotation.x = Math.PI / 2;
+    bearingRace.position.y = 0.155;
+    tipGroup.add(bearingRace);
+    for (let b = 0; b < 8; b++) {
+      const ba = (b / 8) * Math.PI * 2;
+      const bb = new THREE.Mesh(new THREE.SphereGeometry(0.024, 8, 8), chromeMat);
+      bb.position.set(Math.cos(ba) * 0.16, 0.155, Math.sin(ba) * 0.16);
+      tipGroup.add(bb);
+    }
   } else if (tip.tipStyle === "metal_ball") {
-    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.12, 0.14, 18), tipMat);
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.205, 0.125, 0.135, 24), tipMat);
     collar.position.y = 0.135;
-    const ball = new THREE.Mesh(new THREE.SphereGeometry(0.105, 18, 18), chromeMat);
-    ball.position.y = 0.07;
-    addWithOutline(tipGroup, collar);
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(0.105, 20, 20), chromeMat);
+    ball.position.y = 0.072;
+    registerShadowMesh(collar);
+    tipGroup.add(collar);
     registerShadowMesh(ball);
     tipGroup.add(ball);
   } else {
-    const semiFlat = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.09, 0.19, 18), tipMat);
+    const semiFlat = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.095, 0.19, 24), tipMat);
     semiFlat.position.y = 0.105;
-    addWithOutline(tipGroup, semiFlat);
+    registerShadowMesh(semiFlat);
+    tipGroup.add(semiFlat);
+    const lowerStep = new THREE.Mesh(new THREE.TorusGeometry(0.135, 0.02, 8, 24), knurledSteelMat);
+    lowerStep.rotation.x = Math.PI / 2;
+    lowerStep.position.y = 0.085;
+    tipGroup.add(lowerStep);
   }
 
-  // === 2. CNC FORGE DISC CHASSIS ===
-  const discSides = disc.discStyle === "quad_hammers" ? 8 : disc.discStyle === "eccentric_star" ? 10 : 24;
-  const discRadius = disc.discStyle === "perimeter_ring" ? 0.58 : 0.54;
-  const baseDisc = new THREE.Mesh(
-    new THREE.CylinderGeometry(discRadius, discRadius - 0.1, 0.11, discSides),
+  // === 2. SCULPTED CNC ATTACK / FORGE DISC CHASSIS (Distinct per discStyle, crisp silhouettes) ===
+  const discChassisRadius =
+    disc.discStyle === "perimeter_ring" ? 0.67 : disc.discStyle === "quad_hammers" ? 0.64 : 0.61;
+  const discLatheProfile = [
+    new THREE.Vector2(0.28, 0.255),
+    new THREE.Vector2(discChassisRadius - 0.10, 0.255),
+    new THREE.Vector2(discChassisRadius, 0.295),
+    new THREE.Vector2(discChassisRadius, 0.355),
+    new THREE.Vector2(discChassisRadius - 0.05, 0.395),
+    new THREE.Vector2(0.32, 0.395),
+  ];
+  const baseDisc = new THREE.Mesh(new THREE.LatheGeometry(discLatheProfile, 40), discMat);
+  registerShadowMesh(baseDisc);
+  discGroup.add(baseDisc);
+
+  const topDiscPlate = new THREE.Mesh(
+    new THREE.CylinderGeometry(discChassisRadius - 0.03, discChassisRadius - 0.03, 0.022, 36),
     discMat
   );
-  baseDisc.position.y = 0.26;
-  addWithOutline(discGroup, baseDisc);
+  topDiscPlate.position.y = 0.388;
+  registerShadowMesh(topDiscPlate);
+  discGroup.add(topDiscPlate);
 
-  const innerSpinTrack = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.024, 8, 28), discAccentMat);
+  const innerSpinTrack = new THREE.Mesh(
+    new THREE.TorusGeometry(discChassisRadius * 0.68, 0.022, 10, 36),
+    discAccentMat
+  );
   innerSpinTrack.rotation.x = Math.PI / 2;
-  innerSpinTrack.position.y = 0.295;
+  innerSpinTrack.position.y = 0.325;
   discGroup.add(innerSpinTrack);
+
+  // Per-disc structural architecture
+  if (disc.discStyle === "perimeter_ring") {
+    const outerGuard = new THREE.Mesh(
+      new THREE.TorusGeometry(discChassisRadius + 0.035, 0.036, 12, 44),
+      knurledSteelMat
+    );
+    outerGuard.rotation.x = Math.PI / 2;
+    outerGuard.position.y = 0.325;
+    registerShadowMesh(outerGuard);
+    discGroup.add(outerGuard);
+  } else if (disc.discStyle === "quad_hammers") {
+    for (let c = 0; c < 2; c++) {
+      const brace = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.035, 0.14), knurledSteelMat);
+      brace.position.y = 0.305;
+      brace.rotation.y = c * (Math.PI / 2) + Math.PI / 4;
+      discGroup.add(brace);
+    }
+  } else if (disc.discStyle === "aerodynamic_fins") {
+    const intakeCollar = new THREE.Mesh(
+      new THREE.TorusGeometry(discChassisRadius - 0.02, 0.020, 8, 36),
+      discAccentMat
+    );
+    intakeCollar.rotation.x = Math.PI / 2;
+    intakeCollar.position.y = 0.362;
+    discGroup.add(intakeCollar);
+  } else if (disc.discStyle === "eccentric_star") {
+    const starCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.50, 0.045, 5), discAccentMat);
+    starCollar.position.y = 0.345;
+    discGroup.add(starCollar);
+  } else {
+    const billetStep = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.52, 0.042, 24), knurledSteelMat);
+    billetStep.position.y = 0.348;
+    discGroup.add(billetStep);
+  }
 
   const lugCount =
     disc.discStyle === "quad_hammers"
@@ -468,22 +986,23 @@ export function createBlade3DRig(
       : disc.discStyle === "perimeter_ring"
       ? 8
       : 6;
+  const lugGeo = createSculptedLugGeo(disc.discStyle);
   for (let i = 0; i < lugCount; i++) {
     const a = (i / lugCount) * Math.PI * 2;
-    const lugW = disc.discStyle === "quad_hammers" ? 0.34 : 0.15;
-    const lugD = disc.discStyle === "quad_hammers" ? 0.28 : 0.22;
-    const lug = new THREE.Mesh(
-      new THREE.BoxGeometry(lugW, disc.discStyle === "quad_hammers" ? 0.14 : 0.10, lugD),
-      i % 2 === 0 ? discMat : chromeMat
-    );
-    const radius = disc.discStyle === "perimeter_ring" ? 0.58 : 0.51;
-    lug.position.set(Math.cos(a) * radius, 0.26, Math.sin(a) * radius);
-    lug.rotation.y = -a + (disc.discStyle === "aerodynamic_fins" ? 0.45 : 0);
+    const lugRadius =
+      disc.discStyle === "perimeter_ring" ? 0.61 : disc.discStyle === "quad_hammers" ? 0.56 : 0.55;
+    const lug = new THREE.Mesh(lugGeo, i % 2 === 0 ? discMat : chromeMat);
+    lug.position.set(Math.cos(a) * lugRadius, 0.372, Math.sin(a) * lugRadius);
+    lug.rotation.y = -a + (disc.discStyle === "aerodynamic_fins" ? 0.36 : 0);
     registerShadowMesh(lug);
     discGroup.add(lug);
 
-    const vent = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.04, 0.12), discAccentMat);
-    vent.position.set(Math.cos(a) * (radius + 0.07), 0.27, Math.sin(a) * (radius + 0.07));
+    const rivet = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.028, 6), goldTrimMat);
+    rivet.position.set(Math.cos(a) * (lugRadius + 0.02), 0.382, Math.sin(a) * (lugRadius + 0.02));
+    discGroup.add(rivet);
+
+    const vent = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.034, 0.105), discAccentMat);
+    vent.position.set(Math.cos(a) * (lugRadius + 0.08), 0.318, Math.sin(a) * (lugRadius + 0.08));
     vent.rotation.y = -a;
     discGroup.add(vent);
   }
@@ -847,76 +1366,173 @@ export function createBlade3DRig(
   badge.position.y = 0.556;
   layerGroup.add(badge);
 
-  // Subtle translucent convex acrylic lens over EVERY emblem chip for authentic Takara/anime jewel depth
+  // Subtle translucent convex crystal dome over EVERY emblem chip
   const clearLens = new THREE.Mesh(
-    new THREE.SphereGeometry(0.30, 32, 12, 0, Math.PI * 2, 0, 0.36),
+    new THREE.SphereGeometry(0.302, 36, 16, 0, Math.PI * 2, 0, 0.42),
     new THREE.MeshPhysicalMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.18,
-      roughness: 0.05,
-      metalness: 0.05,
-      clearcoat: 1.0,
-      envMapIntensity: 2.2,
+      opacity: 0.15,
+      roughness: 0.09,
+      metalness: 0.02,
+      ior: 1.52,
+      reflectivity: 0.82,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.08,
+      envMapIntensity: 1.35,
       depthWrite: false,
     })
   );
-  clearLens.position.y = 0.278;
+  clearLens.position.y = 0.284;
   layerGroup.add(clearLens);
 
-  // === 4. HIGH-SPEED ROTATIONAL MOTION BLUR & WIND HELIXES ===
+  while (layerGroup.children.length > 0) {
+    procLayerGroup.add(layerGroup.children[0]);
+  }
+  layerGroup.add(procLayerGroup, glbLayerGroup);
+
+  // === 4. BLADE-MATCHED ROTATIONAL MOTION BLUR & AERODYNAMIC WIND SHEAR (GLSL) ===
+  const vfxTheme = {
+    ...getBladeVfxTheme(build.layerId),
+    ...(colorOverrides?.primary ? { primaryHex: primaryCol.getHex() } : {}),
+    ...(colorOverrides?.secondary ? { secondaryHex: secondaryCol.getHex() } : {}),
+    ...(colorOverrides?.emissive
+      ? { emissiveHex: emissiveCol.getHex(), runeCss: colorOverrides.emissive }
+      : {}),
+  };
   const windRibbons: THREE.Mesh[] = [];
-  const ribbonMat = new THREE.MeshBasicMaterial({
-    color: 0xe0f2fe,
+  const ribbonColor = emissiveCol.clone().lerp(secondaryCol, 0.32);
+  const ribbonShaderMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uIntensity: { value: 0.2 },
+      uColor: { value: ribbonColor },
+    },
     transparent: true,
-    opacity: 0.24,
     side: THREE.DoubleSide,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uIntensity;
+      uniform vec3 uColor;
+      varying vec2 vUv;
+      void main() {
+        float tipTaper = sin(clamp(vUv.x, 0.0, 1.0) * 3.14159265);
+        tipTaper = pow(tipTaper, 1.6);
+        float coreFade = sin(clamp(vUv.y, 0.0, 1.0) * 3.14159265);
+        float streak = 0.72 + 0.28 * sin(vUv.x * 18.0 - uTime * 16.0);
+        float alpha = tipTaper * coreFade * streak * uIntensity * 0.42;
+        gl_FragColor = vec4(uColor, clamp(alpha, 0.0, 0.45));
+      }
+    `,
   });
-  for (let i = 0; i < 3; i++) {
-    const ribbonGeo = new THREE.TorusGeometry(0.92 + i * 0.12, 0.018, 6, 36, Math.PI * 0.85);
-    const ribbon = new THREE.Mesh(ribbonGeo, ribbonMat);
-    ribbon.rotation.x = Math.PI / 2 + (i % 2 === 0 ? 0.14 : -0.14);
-    ribbon.rotation.z = (i * Math.PI * 2) / 3;
-    ribbon.position.y = 0.34 + i * 0.08;
+  for (let i = 0; i < 2; i++) {
+    const ribbonGeo = new THREE.TorusGeometry(0.96 + i * 0.11, 0.014, 8, 56, Math.PI * 0.92);
+    const ribbon = new THREE.Mesh(ribbonGeo, ribbonShaderMat);
+    ribbon.rotation.x = Math.PI / 2 + (i % 2 === 0 ? 0.09 : -0.09);
+    ribbon.rotation.z = i * Math.PI;
+    ribbon.position.y = 0.36 + i * 0.06;
     spinner.add(ribbon);
     windRibbons.push(ribbon);
   }
 
-  const smearGeo = new THREE.RingGeometry(0.60, 0.98, 48);
-  const smearMat = new THREE.MeshBasicMaterial({
-    color: emissiveCol,
+  // Smooth Gaussian radial-feathered angular smear halo (replaces harsh solid RingGeometry)
+  const smearMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uIntensity: { value: 0.25 },
+      uColor: { value: new THREE.Color(emissiveCol) },
+      uSecondary: { value: new THREE.Color(secondaryCol) },
+    },
     transparent: true,
-    opacity: 0.22,
     side: THREE.DoubleSide,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uIntensity;
+      uniform vec3 uColor;
+      uniform vec3 uSecondary;
+      varying vec2 vUv;
+      void main() {
+        vec2 p = (vUv - 0.5) * 2.0;
+        float r = length(p);
+        float ang = atan(p.y, p.x);
+        float radialMask = exp(-pow((r - 0.78) / 0.15, 2.0)) * smoothstep(1.0, 0.88, r) * smoothstep(0.42, 0.62, r);
+        float blades = pow(0.5 + 0.5 * sin(ang * 3.0 + uTime * 22.0), 1.9);
+        float wisps = pow(0.5 + 0.5 * sin(ang * 6.0 - uTime * 14.0 + r * 8.0), 2.2);
+        vec3 col = mix(uColor, uSecondary, wisps * 0.45);
+        float alpha = radialMask * (0.28 + 0.52 * blades + 0.25 * wisps) * uIntensity * 0.42;
+        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.45));
+      }
+    `,
   });
-  const smearRing = new THREE.Mesh(smearGeo, smearMat);
+  const smearRing = new THREE.Mesh(new THREE.PlaneGeometry(2.38, 2.38), smearMat);
   smearRing.rotation.x = -Math.PI / 2;
-  smearRing.position.y = 0.43;
+  smearRing.position.y = 0.41;
   spinner.add(smearRing);
 
+  // Two counter-sweeping feathered wind-shear crescents matched to blade elemental colors
   const turbineBlades: THREE.Mesh[] = [];
-  for (let i = 0; i < 3; i++) {
-    const arcGeo = new THREE.RingGeometry(0.80, 1.06, 24, 1, (i * Math.PI * 2) / 3, Math.PI * 0.40);
-    const arcMat = new THREE.MeshBasicMaterial({
-      color: i === 0 ? 0xffffff : emissiveCol,
+  for (let i = 0; i < 2; i++) {
+    const shearMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uIntensity: { value: 0.2 },
+        uColor: { value: new THREE.Color(i === 0 ? vfxTheme.secondaryHex : vfxTheme.emissiveHex) },
+        uPhase: { value: i * 3.14159 },
+      },
       transparent: true,
-      opacity: 0.16,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform float uIntensity;
+        uniform vec3 uColor;
+        uniform float uPhase;
+        varying vec2 vUv;
+        void main() {
+          vec2 p = (vUv - 0.5) * 2.0;
+          float r = length(p);
+          float ang = atan(p.y, p.x);
+          float radBand = exp(-pow((r - 0.88) / 0.08, 2.0)) * smoothstep(1.0, 0.92, r);
+          float sweep = pow(0.5 + 0.5 * cos(ang * 2.0 + uTime * 19.0 + uPhase), 4.0);
+          float alpha = radBand * sweep * uIntensity * 0.48;
+          gl_FragColor = vec4(uColor, clamp(alpha, 0.0, 0.48));
+        }
+      `,
     });
-    const arc = new THREE.Mesh(arcGeo, arcMat);
+    const arc = new THREE.Mesh(new THREE.PlaneGeometry(2.44, 2.44), shearMat);
     arc.rotation.x = -Math.PI / 2;
-    arc.position.y = 0.44;
+    arc.position.y = 0.43 - i * 0.04;
     spinner.add(arc);
     turbineBlades.push(arc);
   }
 
-  // === 4B. GLOWING ELECTRICAL LIGHTNING ARCS, PLASMA RINGS & ORBITING SPARK EMBERS (All 6 Blades) ===
+  // === 4B. SMOOTH ORBITAL PLASMA FILAMENTS & CIRCULAR BOKEH SPARK EMBERS ===
   const electricArcs: THREE.Mesh[] = [];
   const arcPrimary = style === "prism_star" ? 0xc084fc : emissiveCol;
   const ringAccent =
@@ -924,137 +1540,387 @@ export function createBlade3DRig(
       ? 0xfacc15
       : secondaryCol;
 
-  for (let a = 0; a < 4; a++) {
-    const baseAngle = (a / 4) * Math.PI * 2;
+  const arcShaderMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uIntensity: { value: 0.5 },
+      uColor: { value: new THREE.Color(arcPrimary) },
+      uHotColor: { value: new THREE.Color(0xf8fafc) },
+    },
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uIntensity;
+      uniform vec3 uColor;
+      uniform vec3 uHotColor;
+      varying vec2 vUv;
+      void main() {
+        float ends = smoothstep(0.0, 0.16, vUv.x) * smoothstep(1.0, 0.84, vUv.x);
+        float core = pow(sin(clamp(vUv.y, 0.0, 1.0) * 3.14159265), 1.4);
+        float packet = pow(0.5 + 0.5 * sin(vUv.x * 18.8495 - uTime * 15.0), 3.0);
+        vec3 col = mix(uColor, uHotColor, packet * 0.55);
+        float alpha = ends * core * (0.38 + 0.62 * packet) * uIntensity * 0.92;
+        gl_FragColor = vec4(col * 1.25, clamp(alpha, 0.0, 0.95));
+      }
+    `,
+  });
+
+  // 3 High-segment smooth multi-harmonic plasma filaments wrapping perimeter (zero jagged kinks)
+  for (let a = 0; a < 3; a++) {
+    const baseAngle = (a / 3) * Math.PI * 2;
     const pts: THREE.Vector3[] = [];
-    for (let k = 0; k <= 6; k++) {
-      const ang = baseAngle + k * 0.16;
-      const rad = 0.94 + (k % 2 === 0 ? 0.16 : 0.02);
-      const h = 0.36 + (k % 3) * 0.10 + (a % 2) * 0.06;
+    for (let k = 0; k <= 20; k++) {
+      const t = k / 20;
+      const ang = baseAngle + t * Math.PI * 0.92;
+      const rad = 1.04 + 0.09 * Math.sin(t * Math.PI * 3.0 + a);
+      const h = 0.30 + 0.14 * Math.sin(t * Math.PI * 2.0 + a * 1.6);
       pts.push(new THREE.Vector3(Math.cos(ang) * rad, h, Math.sin(ang) * rad));
     }
     const curve = new THREE.CatmullRomCurve3(pts);
-    const boltGeo = new THREE.TubeGeometry(curve, 18, 0.015, 5, false);
-    const boltMat = new THREE.MeshBasicMaterial({
-      color: a % 2 === 0 ? arcPrimary : 0xf8fafc,
-      transparent: true,
-      opacity: 0.82,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const bolt = new THREE.Mesh(boltGeo, boltMat);
+    const boltGeo = new THREE.TubeGeometry(curve, 44, 0.016, 8, false);
+    const bolt = new THREE.Mesh(boltGeo, arcShaderMat);
     spinner.add(bolt);
     electricArcs.push(bolt);
   }
 
+  const orbitalPlasmaMat = arcShaderMat.clone();
+  orbitalPlasmaMat.uniforms.uColor.value = new THREE.Color(ringAccent);
   const orbitalPlasmaRing = new THREE.Mesh(
-    new THREE.TorusGeometry(1.06, 0.016, 8, 48, Math.PI * 1.1),
-    new THREE.MeshBasicMaterial({
-      color: ringAccent,
-      transparent: true,
-      opacity: 0.42,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    })
+    new THREE.TorusGeometry(1.06, 0.012, 8, 64, Math.PI * 1.15),
+    orbitalPlasmaMat
   );
-  orbitalPlasmaRing.rotation.x = Math.PI / 2 + 0.08;
-  orbitalPlasmaRing.position.y = 0.42;
+  orbitalPlasmaRing.rotation.x = Math.PI / 2 + 0.07;
+  orbitalPlasmaRing.position.y = 0.40;
   spinner.add(orbitalPlasmaRing);
   electricArcs.push(orbitalPlasmaRing);
 
-  const sCount = 32;
+  // Circular Bokeh Glow Sparks (custom ShaderMaterial removes GPU square points)
+  const sCount = 28;
   const sPos = new Float32Array(sCount * 3);
+  const sPhase = new Float32Array(sCount);
   for (let s = 0; s < sCount; s++) {
     const ang = (s / sCount) * Math.PI * 2 + Math.random() * 0.25;
-    const rad = 0.88 + Math.random() * 0.34;
+    const rad = 0.86 + Math.random() * 0.36;
     sPos[s * 3] = Math.cos(ang) * rad;
-    sPos[s * 3 + 1] = 0.22 + Math.random() * 0.48;
+    sPos[s * 3 + 1] = 0.20 + Math.random() * 0.46;
     sPos[s * 3 + 2] = Math.sin(ang) * rad;
+    sPhase[s] = Math.random() * Math.PI * 2;
   }
   const sGeo = new THREE.BufferGeometry();
   sGeo.setAttribute("position", new THREE.BufferAttribute(sPos, 3));
-  const sparkEmbers = new THREE.Points(
-    sGeo,
-    new THREE.PointsMaterial({
-      color: emissiveCol,
-      size: 0.055,
-      transparent: true,
-      opacity: 0.82,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    })
-  );
+  sGeo.setAttribute("aPhase", new THREE.BufferAttribute(sPhase, 1));
+  const sparkShaderMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uIntensity: { value: 0.4 },
+      uColor: { value: new THREE.Color(emissiveCol) },
+      uSize: { value: 22.0 },
+    },
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    vertexShader: `
+      attribute float aPhase;
+      uniform float uTime;
+      uniform float uSize;
+      varying float vTwinkle;
+      void main() {
+        vTwinkle = 0.45 + 0.55 * sin(uTime * 8.0 + aPhase * 3.0);
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = clamp(uSize / max(1.0, -mvPosition.z), 2.5, 11.0);
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: `
+      uniform float uIntensity;
+      uniform vec3 uColor;
+      varying float vTwinkle;
+      void main() {
+        vec2 c = gl_PointCoord - vec2(0.5);
+        float d2 = dot(c, c);
+        if (d2 > 0.25) discard;
+        float glow = exp(-d2 * 18.0);
+        gl_FragColor = vec4(mix(uColor, vec3(1.0), glow * 0.45), glow * vTwinkle * uIntensity * 0.72);
+      }
+    `,
+  });
+  const sparkEmbers = new THREE.Points(sGeo, sparkShaderMat);
   spinner.add(sparkEmbers);
 
-  // === 5. ELEMENTAL SPIRIT AWAKENING AURA SHELL ===
+  // === 5. BLADE-MATCHED ELEMENTAL SPIRIT AWAKENING AURA ===
   const auraShell = new THREE.Group();
   auraShell.visible = false;
+
+  // Sleek low-profile Fresnel energy trim & orbital accent ring (keeps sculpted top 100% readable)
+  const auraShaderMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uIntensity: { value: 1.0 },
+      uPrimary: { value: new THREE.Color(vfxTheme.primaryHex) },
+      uEmissive: { value: new THREE.Color(vfxTheme.emissiveHex) },
+      uSecondary: { value: new THREE.Color(vfxTheme.secondaryHex) },
+    },
+    transparent: true,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vNormalW;
+      varying vec3 vViewDirW;
+      void main() {
+        vUv = uv;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vNormalW = normalize(mat3(modelMatrix) * normal);
+        vViewDirW = normalize(cameraPosition - wp.xyz);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uIntensity;
+      uniform vec3 uPrimary;
+      uniform vec3 uEmissive;
+      uniform vec3 uSecondary;
+      varying vec2 vUv;
+      varying vec3 vNormalW;
+      varying vec3 vViewDirW;
+      void main() {
+        float ang = vUv.x * 6.2831853;
+        float spiralFlow = pow(0.5 + 0.5 * sin(ang * 5.0 - vUv.y * 8.0 + uTime * 12.0), 2.1);
+        float pulseBands = 0.65 + 0.35 * sin(ang * 3.0 + uTime * 7.0);
+        float verticalFade = smoothstep(0.0, 0.22, vUv.y) * smoothstep(1.0, 0.28, vUv.y);
+        float fresnel = pow(1.0 - clamp(abs(dot(normalize(vNormalW), normalize(vViewDirW))), 0.0, 1.0), 2.0);
+        float bodyMask = clamp((spiralFlow * pulseBands * 0.65 + fresnel * 0.52) * verticalFade, 0.0, 1.0);
+        vec3 col = mix(uPrimary, uEmissive, clamp(spiralFlow + 0.28, 0.0, 1.0));
+        col = mix(col, uSecondary, fresnel * 0.48);
+        float alpha = bodyMask * (0.10 + 0.18 * uIntensity);
+        gl_FragColor = vec4(col * 0.95, clamp(alpha, 0.0, 0.28));
+      }
+    `,
+  });
+
+  // Low perimeter shroud — stays below blade top edge so chip/armor silhouette stays razor sharp
+  const auraCrown = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.16, 0.96, 0.42, 48, 1, true),
+    auraShaderMat
+  );
+  auraCrown.position.y = 0.22;
+  auraShell.add(auraCrown);
+
+  // Fine perimeter awakening orbit rings
   const auraRing = new THREE.Mesh(
-    new THREE.TorusGeometry(1.06, 0.045, 10, 40),
+    new THREE.TorusGeometry(1.14, 0.014, 10, 56),
     new THREE.MeshBasicMaterial({
-      color: emissiveCol,
+      color: vfxTheme.emissiveHex,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.28,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     })
   );
   auraRing.rotation.x = Math.PI / 2;
-  auraRing.position.y = 0.4;
+  auraRing.position.y = 0.18;
   auraShell.add(auraRing);
 
-  const auraDome = new THREE.Mesh(
-    new THREE.SphereGeometry(0.96, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.65),
+  const secondaryAuraRing = new THREE.Mesh(
+    new THREE.TorusGeometry(1.04, 0.011, 8, 48, Math.PI * 1.35),
     new THREE.MeshBasicMaterial({
-      color: emissiveCol,
+      color: vfxTheme.secondaryHex,
       transparent: true,
-      opacity: 0.20,
-      wireframe: true,
+      opacity: 0.24,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     })
   );
-  auraDome.position.y = 0.05;
-  auraShell.add(auraDome);
+  secondaryAuraRing.rotation.x = Math.PI / 2 + 0.10;
+  secondaryAuraRing.position.y = 0.34;
+  auraShell.add(secondaryAuraRing);
+
+  const groundPowerDisc = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.65, 2.65),
+    new THREE.MeshBasicMaterial({
+      map: getGroundRuneTexture(vfxTheme.runeCss),
+      color: vfxTheme.emissiveHex,
+      transparent: true,
+      opacity: 0.34,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  groundPowerDisc.rotation.x = -Math.PI / 2;
+  groundPowerDisc.position.y = 0.03;
+  auraShell.add(groundPowerDisc);
+
+  // Removed chunky ConeGeometry flameFins (they created jagged polygon spikes around tops); kept sleek circular bokeh embers
+  const auraEmberCount = 24;
+  const auraEmberPos = new Float32Array(auraEmberCount * 3);
+  const auraEmberPhase = new Float32Array(auraEmberCount);
+  for (let i = 0; i < auraEmberCount; i++) {
+    const a = (i / auraEmberCount) * Math.PI * 2;
+    const r = 0.96 + Math.random() * 0.28;
+    auraEmberPhase[i] = Math.random() * Math.PI * 2;
+    auraEmberPos[i * 3] = Math.cos(a) * r;
+    auraEmberPos[i * 3 + 1] = 0.08 + Math.random() * 0.55;
+    auraEmberPos[i * 3 + 2] = Math.sin(a) * r;
+  }
+  const auraEmberGeo = new THREE.BufferGeometry();
+  auraEmberGeo.setAttribute("position", new THREE.BufferAttribute(auraEmberPos, 3));
+  auraEmberGeo.setAttribute("aPhase", new THREE.BufferAttribute(auraEmberPhase, 1));
+  const auraEmberMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uIntensity: { value: 0 },
+      uColor: { value: new THREE.Color(vfxTheme.secondaryHex) },
+    },
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    vertexShader: `
+      attribute float aPhase;
+      uniform float uTime;
+      varying float vTwinkle;
+      void main() {
+        vTwinkle = 0.45 + 0.55 * sin(uTime * 7.5 + aPhase * 3.0);
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = clamp(16.0 / max(1.0, -mv.z), 2.0, 7.5);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform float uIntensity;
+      uniform vec3 uColor;
+      varying float vTwinkle;
+      void main() {
+        vec2 c = gl_PointCoord - vec2(0.5);
+        float d2 = dot(c, c);
+        if (d2 > 0.25) discard;
+        float glow = exp(-d2 * 20.0);
+        gl_FragColor = vec4(uColor, glow * vTwinkle * uIntensity * 0.58);
+      }
+    `,
+  });
+  const auraEmbers = new THREE.Points(auraEmberGeo, auraEmberMat);
+  auraShell.add(auraEmbers);
+
+  const spiritHologram = createBeastSpiritRig(build.layerId);
+  spiritHologram.group.visible = false;
+  spiritHologram.group.position.set(0, 1.15, 0);
+  spiritHologram.group.scale.setScalar(0.68);
+  spiritHologram.updateAnimation(0, 0, 0.65);
+  auraShell.add(spiritHologram.group);
   root.add(auraShell);
 
-  // === 5B. FORWARD SONIC DASH ENERGY CONE & MACH RINGS (Visible during X-Dash) ===
+  const updateAwakenedAura = (elapsedSec: number, rawDt: number, level: number) => {
+    const active = level > 0.02;
+    auraShell.visible = active;
+    if (!active) return;
+
+    const clamped = Math.max(0.05, Math.min(1.0, level));
+    auraShaderMat.uniforms["uTime"].value = elapsedSec;
+    auraShaderMat.uniforms["uIntensity"].value = clamped;
+
+    auraShell.rotation.y += rawDt * (3.2 + clamped * 3.2);
+    const pulse = 0.98 + clamped * 0.04 + Math.sin(elapsedSec * 11.0) * 0.025 * clamped;
+    auraShell.scale.set(pulse, 0.90 + clamped * 0.12, pulse);
+
+    auraCrown.visible = clamped > 0.35;
+    (auraRing.material as THREE.MeshBasicMaterial).opacity = 0.16 + clamped * 0.24;
+    secondaryAuraRing.rotation.z -= rawDt * 4.8;
+    (secondaryAuraRing.material as THREE.MeshBasicMaterial).opacity = clamped * 0.32;
+    (groundPowerDisc.material as THREE.MeshBasicMaterial).opacity = 0.08 + clamped * 0.14;
+    groundPowerDisc.scale.setScalar(0.96 + Math.sin(elapsedSec * 7.5) * 0.05);
+
+    auraEmberMat.uniforms["uTime"].value = elapsedSec;
+    auraEmberMat.uniforms["uIntensity"].value = clamped;
+    const posAttr = auraEmberGeo.attributes.position as THREE.BufferAttribute;
+    const arr = posAttr.array as Float32Array;
+    for (let i = 0; i < auraEmberCount; i++) {
+      let y = arr[i * 3 + 1] + rawDt * (0.95 + (i % 4) * 0.25) * (0.5 + clamped);
+      if (y > 0.72) y = 0.06 + (y - 0.72);
+      arr[i * 3 + 1] = y;
+    }
+    posAttr.needsUpdate = true;
+  };
+
+  // === 5B. FORWARD SONIC DASH SLIPSTREAM (Subtle translucent speed wake — never wraps/hides blade in white sphere) ===
   const dashEnergyGroup = new THREE.Group();
   dashEnergyGroup.visible = false;
-  const dashConeMat = new THREE.MeshBasicMaterial({
-    color: ownerRole === "enemy" ? 0xfb7185 : 0x38bdf8,
+  const dashShaderMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uColor: { value: new THREE.Color(vfxTheme.emissiveHex) },
+      uCoreColor: { value: new THREE.Color(vfxTheme.secondaryHex) },
+    },
     transparent: true,
-    opacity: 0.34,
     side: THREE.DoubleSide,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vNormalW;
+      varying vec3 vViewDirW;
+      void main() {
+        vUv = uv;
+        vec4 worldPos = modelMatrix * vec4(position, 1.0);
+        vNormalW = normalize(mat3(modelMatrix) * normal);
+        vViewDirW = normalize(cameraPosition - worldPos.xyz);
+        gl_Position = projectionMatrix * viewMatrix * worldPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform vec3 uColor;
+      uniform vec3 uCoreColor;
+      varying vec2 vUv;
+      varying vec3 vNormalW;
+      varying vec3 vViewDirW;
+      void main() {
+        float fresnel = pow(1.0 - clamp(abs(dot(normalize(vNormalW), normalize(vViewDirW))), 0.0, 1.0), 2.4);
+        float flow = sin(vUv.y * 16.0 - uTime * 20.0) * 0.5 + 0.5;
+        float tipMask = smoothstep(0.0, 0.35, vUv.y) * smoothstep(1.0, 0.75, vUv.y);
+        vec3 col = mix(uColor, uCoreColor, fresnel * 0.45 + flow * 0.25);
+        float alpha = (0.08 + fresnel * 0.26 + flow * 0.08) * tipMask;
+        gl_FragColor = vec4(col * 0.88, clamp(alpha, 0.0, 0.28));
+      }
+    `,
   });
   const dashCone = new THREE.Mesh(
-    new THREE.ConeGeometry(0.96, 1.85, 16, 1, true),
-    dashConeMat
+    new THREE.ConeGeometry(0.76, 1.38, 24, 1, true),
+    dashShaderMat
   );
   // Orient apex forward along +Z so setting rotation.y = atan2(vx, vz) aims nose-first!
   dashCone.rotation.x = Math.PI / 2;
-  dashCone.position.set(0, 0.36, 0.28);
+  dashCone.position.set(0, 0.24, 0.14);
   dashEnergyGroup.add(dashCone);
 
   for (let m = 0; m < 2; m++) {
     const machRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.86 - m * 0.16, 0.025, 8, 28),
+      new THREE.TorusGeometry(0.78 - m * 0.14, 0.013, 8, 32),
       new THREE.MeshBasicMaterial({
-        color: m === 0 ? 0xffffff : emissiveCol,
+        color: m === 0 ? vfxTheme.secondaryHex : emissiveCol,
         transparent: true,
-        opacity: 0.72,
+        opacity: 0.28,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       })
     );
-    machRing.position.set(0, 0.36, 0.15 + m * 0.36);
+    machRing.position.set(0, 0.26, 0.10 + m * 0.30);
     dashEnergyGroup.add(machRing);
   }
   root.add(dashEnergyGroup);
 
-  // === 6. SOFT AMBIENT OCCLUSION GROUND SHADOW DISC ===
+  // === 6. SOFT AMBIENT OCCLUSION GROUND SHADOW & GLOWING FRICTION TIP CONTACT ===
   const contactShadow = new THREE.Mesh(
     new THREE.PlaneGeometry(1.6, 1.6),
     new THREE.MeshBasicMaterial({
@@ -1068,48 +1934,209 @@ export function createBlade3DRig(
   contactShadow.position.y = 0.015;
   root.add(contactShadow);
 
-  // === 7. CRISP SUBTLE GROUND OWNERSHIP HALO (YOU = Cyan vs ENEMY = Crimson) ===
+  const tipGlowMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uIntensity: { value: BATTLE_CONFIG.trails.tipGlowBaseOpacity },
+      uColor: { value: new THREE.Color(emissiveCol) },
+      uHotColor: { value: new THREE.Color(0xffffff) },
+    },
+    transparent: true,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uIntensity;
+      uniform vec3 uColor;
+      uniform vec3 uHotColor;
+      varying vec2 vUv;
+      void main() {
+        vec2 p = (vUv - 0.5) * 2.0;
+        float r = length(p);
+        float ang = atan(p.y, p.x);
+        float core = exp(-r * r * 9.5);
+        float frictionRing = exp(-pow((r - 0.56) / 0.16, 2.0)) * (0.65 + 0.35 * sin(ang * 3.0 + uTime * 18.0));
+        vec3 col = mix(uColor, uHotColor, core * 0.78);
+        float alpha = (core * 0.90 + frictionRing * 0.72) * smoothstep(1.0, 0.78, r) * uIntensity;
+        gl_FragColor = vec4(col * 1.2, clamp(alpha, 0.0, 0.95));
+      }
+    `,
+  });
+  const tipGlowDisc = new THREE.Mesh(new THREE.PlaneGeometry(1.48, 1.48), tipGlowMat);
+  tipGlowDisc.rotation.x = -Math.PI / 2;
+  tipGlowDisc.position.y = 0.052;
+  root.add(tipGlowDisc);
+
+  // === 7. SLEEK FEATHERED GROUND OWNERSHIP HALO SHADER (YOU = Cyan vs ENEMY = Crimson) ===
   let ownerHalo: THREE.Group | null = null;
+  let ownerHaloMat: THREE.ShaderMaterial | null = null;
   if (ownerRole) {
     ownerHalo = new THREE.Group();
-    const haloColor = ownerRole === "player" ? 0x06b6d4 : 0xe11d48;
-    const haloMat = new THREE.MeshBasicMaterial({
-      color: haloColor,
+    const haloColor = ownerRole === "player" ? 0x22d3ee : 0xf43f5e;
+    ownerHaloMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uColor: { value: new THREE.Color(haloColor) },
+        uIsPlayer: { value: ownerRole === "player" ? 1.0 : 0.0 },
+      },
       transparent: true,
-      opacity: ownerRole === "player" ? 0.48 : 0.42,
       side: THREE.DoubleSide,
       depthWrite: false,
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform vec3 uColor;
+        uniform float uIsPlayer;
+        varying vec2 vUv;
+        void main() {
+          vec2 p = (vUv - 0.5) * 2.0;
+          float r = length(p);
+          float ang = atan(p.y, p.x);
+          float ringOuter = exp(-pow((r - 0.86) / 0.018, 2.0));
+          float ringInner = exp(-pow((r - 0.70) / 0.014, 2.0)) * 0.65;
+          float segMask = 0.55 + 0.45 * smoothstep(-0.2, 0.2, sin(ang * (uIsPlayer > 0.5 ? 4.0 : 3.0) + uTime * 2.5));
+          float tick = uIsPlayer > 0.5
+            ? exp(-pow((r - 0.94) / 0.025, 2.0)) * pow(max(0.0, cos(ang * 4.0)), 14.0) * 0.75
+            : 0.0;
+          float softFloor = exp(-pow((r - 0.78) / 0.16, 2.0)) * 0.12;
+          float alpha = (ringOuter * segMask + ringInner + tick + softFloor) * smoothstep(1.0, 0.94, r) * 0.58;
+          gl_FragColor = vec4(uColor, clamp(alpha, 0.0, 0.62));
+        }
+      `,
     });
-
-    const outerRing = new THREE.Mesh(new THREE.RingGeometry(0.92, 0.97, 48), haloMat);
-    outerRing.rotation.x = -Math.PI / 2;
-    outerRing.position.y = 0.035;
-    ownerHalo.add(outerRing);
-
-    const innerRing = new THREE.Mesh(new THREE.RingGeometry(0.74, 0.765, 36), haloMat);
-    innerRing.rotation.x = -Math.PI / 2;
-    innerRing.position.y = 0.04;
-    ownerHalo.add(innerRing);
-
-    if (ownerRole === "player") {
-      for (let i = 0; i < 4; i++) {
-        const a = (i / 4) * Math.PI * 2;
-        const pip = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.18, 3), haloMat);
-        pip.rotation.x = Math.PI / 2;
-        pip.rotation.z = -a - Math.PI / 2;
-        pip.position.set(Math.cos(a) * 1.11, 0.045, Math.sin(a) * 1.11);
-        ownerHalo.add(pip);
-      }
-    }
-
+    const haloPlane = new THREE.Mesh(new THREE.PlaneGeometry(2.46, 2.46), ownerHaloMat);
+    haloPlane.rotation.x = -Math.PI / 2;
+    haloPlane.position.y = 0.032;
+    ownerHalo.add(haloPlane);
     root.add(ownerHalo);
   }
+
+  // === 8. FLOATING RED TARGETING ARROW ABOVE PLAYER'S TOP ===
+  let playerArrow: THREE.Group | null = null;
+  if (ownerRole === "player") {
+    playerArrow = new THREE.Group();
+    const { arrowColorHex, arrowFloatHeight } = BATTLE_CONFIG.playerMarker;
+    const arrowMat = new THREE.MeshStandardMaterial({
+      color: arrowColorHex,
+      emissive: new THREE.Color(arrowColorHex),
+      emissiveIntensity: 1.35,
+      roughness: 0.2,
+      metalness: 0.1,
+    });
+    const headMesh = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.40, 4), arrowMat);
+    headMesh.rotation.x = Math.PI;
+    headMesh.position.y = -0.06;
+    const stemMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.24, 6), arrowMat);
+    stemMesh.position.y = 0.22;
+    playerArrow.add(headMesh, stemMesh);
+    playerArrow.position.y = arrowFloatHeight;
+    root.add(playerArrow);
+  }
+
+  const syncEnergy = (
+    elapsedSec: number,
+    rawDt: number,
+    simDt: number,
+    rpmNorm: number,
+    speedNorm: number,
+    surgeBoost: number,
+    spinSign: number,
+    awakened: boolean,
+    bursted: boolean,
+    isGrounded = true
+  ) => {
+    const { trails } = BATTLE_CONFIG;
+    // Keep smearRing & turbineBlades subtle and Surge-driven so spinning metal armor stays readable cleanly
+    const activeIntensity = Math.min(0.28, surgeBoost * 0.34);
+    smearRing.visible = activeIntensity > 0.03;
+    smearMat.uniforms["uTime"].value = elapsedSec;
+    smearMat.uniforms["uIntensity"].value = activeIntensity;
+    smearRing.rotation.z += rawDt * (6.5 + rpmNorm * 9.0) * spinSign;
+
+    turbineBlades.forEach((tb, idx) => {
+      const m = tb.material as THREE.ShaderMaterial;
+      const turbInt = Math.min(0.32, surgeBoost * 0.42);
+      tb.visible = turbInt > 0.03;
+      m.uniforms["uTime"].value = elapsedSec * (idx === 0 ? 1.0 : -0.85);
+      m.uniforms["uIntensity"].value = turbInt;
+      tb.scale.setScalar(1.0 + speedNorm * 0.10 + idx * 0.02);
+    });
+
+    ribbonShaderMat.uniforms["uTime"].value = elapsedSec;
+    ribbonShaderMat.uniforms["uIntensity"].value = Math.min(0.36, 0.02 * rpmNorm + surgeBoost * 0.38);
+    windRibbons.forEach((r, idx) => {
+      r.rotation.z += simDt * (7.5 + idx * 3.8) * rpmNorm * spinSign;
+    });
+
+    // Spark arcs glow dynamically whenever blade spins & circles/chases across stadium dish
+    const movingOnFloor = speedNorm > trails.sparkArcSpeedThreshold || surgeBoost > 0.08;
+    const showArcs = !bursted && rpmNorm > trails.sparkArcMinRpmNorm && (movingOnFloor || awakened);
+    arcShaderMat.uniforms["uTime"].value = elapsedSec;
+    arcShaderMat.uniforms["uIntensity"].value = showArcs
+      ? Math.min(1.0, 0.22 + speedNorm * 0.45 + surgeBoost * 0.55)
+      : 0;
+    orbitalPlasmaMat.uniforms["uTime"].value = -elapsedSec * 1.15;
+    orbitalPlasmaMat.uniforms["uIntensity"].value = showArcs
+      ? Math.min(1.0, 0.18 + speedNorm * 0.42 + surgeBoost * 0.48)
+      : 0;
+    electricArcs.forEach((arc, idx) => {
+      arc.visible = showArcs;
+      if (!showArcs) return;
+      arc.rotation.y += rawDt * (idx === electricArcs.length - 1 ? 4.4 : 6.2 * (idx % 2 === 0 ? 1 : -1));
+    });
+
+    const showSparks = !bursted && rpmNorm > trails.sparkArcMinRpmNorm && (movingOnFloor || awakened);
+    sparkEmbers.visible = showSparks;
+    if (showSparks) {
+      sparkShaderMat.uniforms["uTime"].value = elapsedSec;
+      sparkShaderMat.uniforms["uIntensity"].value = Math.min(1.0, 0.20 + speedNorm * 0.42 + surgeBoost * 0.55);
+      sparkEmbers.rotation.y -= rawDt * (3.8 + rpmNorm * 3.6);
+    }
+
+    tipGlowDisc.visible = !bursted && rpmNorm > 0.04;
+    if (tipGlowDisc.visible) {
+      const groundScale = isGrounded ? 1.0 : 0.35;
+      tipGlowMat.uniforms["uTime"].value = elapsedSec;
+      tipGlowMat.uniforms["uIntensity"].value =
+        Math.min(
+          trails.tipGlowMaxAlpha,
+          (trails.tipGlowBaseOpacity + speedNorm * 0.35 + surgeBoost * 0.42) * rpmNorm
+        ) * groundScale;
+    }
+
+    if (ownerHaloMat) {
+      ownerHaloMat.uniforms["uTime"].value = elapsedSec;
+    }
+
+    if (playerArrow) {
+      const { arrowFloatHeight, arrowBobAmplitude, arrowBobSpeed } = BATTLE_CONFIG.playerMarker;
+      playerArrow.visible = !bursted;
+      playerArrow.position.y = arrowFloatHeight + Math.sin(elapsedSec * arrowBobSpeed) * arrowBobAmplitude;
+      playerArrow.rotation.y += rawDt * 2.2;
+    }
+  };
 
   const dispose = () => {
     root.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh || (obj as THREE.Points).isPoints) {
         const m = obj as THREE.Mesh | THREE.Points;
-        m.geometry?.dispose();
+        if (!obj.userData.sharedAssetGeo) {
+          m.geometry?.dispose();
+        }
         const mats = Array.isArray(m.material) ? m.material : [m.material];
         mats.forEach((mat) => mat?.dispose());
       }
@@ -1128,9 +2155,15 @@ export function createBlade3DRig(
     electricArcs,
     sparkEmbers,
     auraShell,
+    auraShaderMat,
+    updateAwakenedAura,
+    syncEnergy,
+    spiritHologram,
     dashEnergyGroup,
+    dashShaderMat,
     contactShadow,
     ownerHalo,
+    playerArrow,
     outlineMeshes,
     dispose,
   };
