@@ -1,3 +1,12 @@
+export type AnnouncerClipKey = "launch" | "clash" | "special" | "burst";
+
+const ANNOUNCER_CLIP_URLS: Record<AnnouncerClipKey, string> = {
+  launch: "/assets/audio/announcer-launch.wav",
+  clash: "/assets/audio/announcer-clash.wav",
+  special: "/assets/audio/announcer-special.wav",
+  burst: "/assets/audio/announcer-burst.wav",
+};
+
 class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -8,6 +17,10 @@ class SoundEngine {
   private bgmStep = 0;
   private burstNoiseBuffer: AudioBuffer | null = null;
   private lastClashAt = 0;
+  private announcerBuffers = new Map<AnnouncerClipKey, AudioBuffer>();
+  private announcerPreloadPromise: Promise<void> | null = null;
+  private activeAnnouncerSource: AudioBufferSourceNode | null = null;
+  private lastAnnouncerAt: Partial<Record<AnnouncerClipKey, number>> = {};
 
   private ensureContext(): AudioContext | null {
     if (typeof window === "undefined") return null;
@@ -48,10 +61,67 @@ class SoundEngine {
     }
   }
 
+  public preloadAnnouncerClips(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || typeof fetch === "undefined" || this.announcerPreloadPromise) return;
+    this.announcerPreloadPromise = Promise.all(
+      (Object.keys(ANNOUNCER_CLIP_URLS) as AnnouncerClipKey[]).map(async (key) => {
+        if (this.announcerBuffers.has(key)) return;
+        try {
+          const res = await fetch(ANNOUNCER_CLIP_URLS[key]);
+          if (!res.ok) return;
+          const arr = await res.arrayBuffer();
+          const decoded = await ctx.decodeAudioData(arr);
+          this.announcerBuffers.set(key, decoded);
+        } catch {
+          // Graceful fallback: battle SFX remain active if audio decode fails
+        }
+      })
+    ).then(() => undefined);
+  }
+
+  public playAnnouncer(key: AnnouncerClipKey): void {
+    if (!this.sfxEnabled) return;
+    const nowMs = performance.now();
+    const minIntervalMs = key === "clash" ? 3400 : key === "special" ? 1800 : 400;
+    const prevAt = this.lastAnnouncerAt[key] ?? 0;
+    if (nowMs - prevAt < minIntervalMs) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain) return;
+    if (!this.announcerPreloadPromise) {
+      this.preloadAnnouncerClips();
+    }
+    const buf = this.announcerBuffers.get(key);
+    if (!buf) return;
+
+    this.lastAnnouncerAt[key] = nowMs;
+    if (this.activeAnnouncerSource) {
+      try {
+        this.activeAnnouncerSource.stop();
+      } catch {
+        // Ignore already-stopped buffer sources
+      }
+      this.activeAnnouncerSource = null;
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const gain = ctx.createGain();
+    gain.gain.value = 0.85;
+    src.connect(gain);
+    gain.connect(this.masterGain);
+    src.onended = () => {
+      if (this.activeAnnouncerSource === src) this.activeAnnouncerSource = null;
+    };
+    this.activeAnnouncerSource = src;
+    src.start(ctx.currentTime);
+  }
+
   public playLaunch(): void {
     if (!this.sfxEnabled) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.masterGain) return;
+    this.playAnnouncer("launch");
     const now = ctx.currentTime;
 
     // Ripcord zip + turbine spin up
@@ -166,6 +236,7 @@ class SoundEngine {
     if (!this.sfxEnabled) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.masterGain) return;
+    this.playAnnouncer("special");
     const now = ctx.currentTime;
 
     const chord = [261.63, 329.63, 392.0, 523.25, 783.99];
@@ -189,6 +260,7 @@ class SoundEngine {
     if (!this.sfxEnabled) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.masterGain) return;
+    this.playAnnouncer("burst");
     const now = ctx.currentTime;
 
     // Cached white noise burst + deep bass drop

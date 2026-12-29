@@ -374,6 +374,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const launchCfg = overrideP1Launch ?? p1Launch;
     phaseRef.current = "countdown";
     setPhase("countdown");
+    soundEngine.preloadAnnouncerClips();
     soundEngine.startBgm();
     onLocalInput?.({ moveX: 0, moveZ: 0, dash: false, special: false }, launchCfg);
 
@@ -2759,6 +2760,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                 });
               } else {
                 soundEngine.playClash(c.force);
+                if (c.isHeavyHit) soundEngine.playAnnouncer("clash");
                 if (c.isDashClash) {
                   fovKickTimer = 0.14;
                   triggerSpeedLines(220);
