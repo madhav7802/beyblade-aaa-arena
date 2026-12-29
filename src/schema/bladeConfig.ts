@@ -111,7 +111,7 @@ export const BEAST_MODEL_CATALOG: BeastCatalogEntry[] = [
     layerId: "vulcan_torq",
     modelId: "vulcan-torq-beast",
     displayName: "Armoured Molten Beast / Vulcan Torq",
-    glbUrl: "/assets/models/raijin-fang-beast.glb",
+    glbUrl: "/assets/models/vulcan-torq-beast.glb",
     keywords: ["vulcan", "torq", "molten", "forge", "foundry", "magma", "lava", "anvil", "eruption"],
   },
 ];

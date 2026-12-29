@@ -24,7 +24,7 @@ const BEAST_GLB_BY_LAYER: Record<string, string> = {
   chronos_valkyrie: "/assets/models/chronos-prism-beast.glb",
   raijin_fang: "/assets/models/raijin-fang-beast.glb",
   eclipse_scythe: "/assets/models/eclipse-scythe-beast.glb",
-  vulcan_torq: "/assets/models/raijin-fang-beast.glb",
+  vulcan_torq: "/assets/models/vulcan-torq-beast.glb",
 };
 
 const BEAST_GLB_BY_SPECIAL: Record<string, string> = {
@@ -34,8 +34,8 @@ const BEAST_GLB_BY_SPECIAL: Record<string, string> = {
   chronos_equilibrium: "/assets/models/chronos-prism-beast.glb",
   thunder_uppercut: "/assets/models/raijin-fang-beast.glb",
   void_drain: "/assets/models/eclipse-scythe-beast.glb",
-  molten_eruption: "/assets/models/raijin-fang-beast.glb",
-  vulcan_beast: "/assets/models/raijin-fang-beast.glb",
+  molten_eruption: "/assets/models/vulcan-torq-beast.glb",
+  vulcan_beast: "/assets/models/vulcan-torq-beast.glb",
 };
 
 /** Preloads beast GLB models upfront (scoped to active match IDs when provided) so shaders compile before combat starts. */

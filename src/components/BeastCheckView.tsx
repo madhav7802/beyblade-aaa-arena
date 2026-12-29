@@ -84,6 +84,17 @@ const SHOWCASE_PAIRS: PairEntry[] = [
     tipId: "tip_metal_orbit",
     rimHex: 0xc084fc,
   },
+  {
+    id: "vulcan_torq",
+    label: "7. VULCAN FORGE BEAST",
+    subtitle: "Armoured Molten Titan",
+    refSheet: "/assets/blades/chip-vulcan-torq.png",
+    beastRef: "/assets/models/vulcan-torq-beast-ref.jpg",
+    beastGlb: "/assets/models/vulcan-torq-beast.glb",
+    discId: "titan_quad",
+    tipId: "tip_xtreme_rubber",
+    rimHex: 0xf97316,
+  },
 ];
 
 export const BeastCheckView: React.FC = () => {
