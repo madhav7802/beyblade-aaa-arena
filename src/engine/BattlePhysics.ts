@@ -150,6 +150,7 @@ export interface BladeState {
   bufferedTimer: number;
   spirit: number;
   specialBuffTimer: number;
+  specialFreezeConsumed: boolean;
 
   // Responsive 360° Dodge i-frames, Perfect-Dodge Counter & Special Movement Patterns
   dodgeCooldownTimer: number;
@@ -337,6 +338,7 @@ export function createInitialSimulation(
       bufferedTimer: 0,
       spirit: 45,
       specialBuffTimer: 0,
+      specialFreezeConsumed: false,
       dodgeCooldownTimer: 0,
       dodgeBufferedTimer: 0,
       dodgeBufferDirX: 0,
@@ -582,6 +584,7 @@ function enterBladeAction(
     blade.activeAction = "special";
     blade.actionVariant = "neutral";
     blade.actionApplied = false;
+    blade.specialFreezeConsumed = false;
     blade.specialBuffTimer = cfg.actions.special.auraDurationSec;
     if (arrowHeld) {
       blade.patternType = cfg.actions.special.movementPattern;
@@ -904,6 +907,7 @@ export function stepSimulation(
         b.stateTimer = 0.55;
         b.activeAction = "dash";
         b.actionApplied = true;
+        b.specialFreezeConsumed = false;
         dashTriggered = b.id;
         comboHandled = true;
         comboTriggered = { owner: b.id, kind: "zigzag_blitz", moveName: chosenMove.name, shortEffect: chosenMove.shortEffect, colorHex: activeLayer.emissiveColor };
@@ -922,42 +926,21 @@ export function stepSimulation(
         b.stateTimer = 0.65;
         b.activeAction = "dash";
         b.actionApplied = true;
+        b.specialFreezeConsumed = false;
         jumpTriggered = b.id;
         dashTriggered = b.id;
         comboHandled = true;
         comboTriggered = { owner: b.id, kind: "meteor_strike", moveName: chosenMove.name, shortEffect: chosenMove.shortEffect, colorHex: activeLayer.emissiveColor };
       } else if (input.comboMove === "signature_art" && b.comboArtCooldown <= 0 && b.state === "idle") {
         const art = activeCfg.signatureArt;
-        if (art.replaceVelocity) {
-          b.vx = foeNx * art.forwardSpeed + foeTx * art.tangentSpeed;
-          b.vz = foeNz * art.forwardSpeed + foeTz * art.tangentSpeed;
-        } else {
-          if (art.velScale !== 1) { b.vx *= art.velScale; b.vz *= art.velScale; }
-          b.vx += foeNx * art.forwardSpeed + foeTx * art.tangentSpeed;
-          b.vz += foeNz * art.forwardSpeed + foeTz * art.tangentSpeed;
-        }
-        if (art.minVy > 0) b.vy = Math.max(b.vy, art.minVy);
-        if (art.rpmGain > 0) b.rpm = Math.min(b.maxRpm, b.rpm + art.rpmGain);
-        if (art.burstHeal > 0) b.burstHp = Math.min(b.maxBurstHp, b.burstHp + art.burstHeal);
-        if (art.surgeSec > 0) b.surgeBuffTimer = Math.max(b.surgeBuffTimer, art.surgeSec);
-        if (art.shieldSec > 0) b.shieldBuffTimer = Math.max(b.shieldBuffTimer, art.shieldSec);
-        if (art.aoeRadius > 0 && fDist < art.aoeRadius && !foe.ringOut && !foe.bursted) {
-          if (art.aoeRadialImpulse !== 0) { foe.vx += foeNx * art.aoeRadialImpulse; foe.vz += foeNz * art.aoeRadialImpulse; }
-          if (art.aoeVy > 0) foe.vy = Math.max(foe.vy, art.aoeVy);
-          if (art.stealRpmCap > 0) {
-            const dr = Math.min(foe.rpm * art.stealRpmRatio, art.stealRpmCap);
-            foe.rpm = Math.max(0, foe.rpm - dr);
-            b.rpm = Math.min(b.maxRpm, b.rpm + dr);
-            if (art.stealBurstHeal > 0) b.burstHp = Math.min(b.maxBurstHp, b.burstHp + art.stealBurstHeal);
-          }
-        }
         b.comboArtCooldown = 3.0;
         b.spirit = Math.min(100, b.spirit + 10 * b.stats.ultimateChargeRate);
-        b.state = "active";
-        b.stateTimer = art.shieldSec > 0 ? 0.45 : 0.62;
-        b.activeAction = art.shieldSec > 0 ? "guard" : "dash";
-        b.actionApplied = true;
-        dashTriggered = b.id;
+        b.state = "windup";
+        b.stateTimer = art.windupSec;
+        b.activeAction = "signature_art";
+        b.actionVariant = "neutral";
+        b.actionApplied = false;
+        b.specialFreezeConsumed = false;
         comboHandled = true;
         comboTriggered = { owner: b.id, kind: "signature_art", moveName: chosenMove.name, shortEffect: chosenMove.shortEffect, colorHex: activeLayer.emissiveColor };
       } else if ((input.comboMove === "aerial_intercept" || input.comboMove === "target_lock_finisher") && b.comboArtCooldown <= 0) {
@@ -983,6 +966,7 @@ export function stepSimulation(
           b.stateTimer = 0.68;
           b.activeAction = "dash";
           b.actionApplied = true;
+          b.specialFreezeConsumed = false;
           jumpTriggered = b.id;
           dashTriggered = b.id;
           comboHandled = true;
@@ -1016,6 +1000,7 @@ export function stepSimulation(
         b.stateTimer = 0.60;
         b.activeAction = "dash";
         b.actionApplied = true;
+        b.specialFreezeConsumed = false;
         targetLockEvent = { owner: b.id, kind: "counter_hit" };
         jumpTriggered = b.id;
         dashTriggered = b.id;
@@ -1122,7 +1107,9 @@ export function stepSimulation(
 
     // 3. Advance 5-state machine: idle | windup | active | recover | stunned
     if (b.state !== "idle") {
-      b.stateTimer = Math.max(0, b.stateTimer - dt * rate);
+      const phaseRate =
+        b.activeAction === "special" || b.activeAction === "signature_art" ? 1.0 : rate;
+      b.stateTimer = Math.max(0, b.stateTimer - dt * phaseRate);
 
       if (b.state === "windup" && b.stateTimer <= 0) {
         b.state = "active";
@@ -1130,6 +1117,7 @@ export function stepSimulation(
         if (b.activeAction === "dash") b.stateTimer = activeCfg.actions.dash.activeSec;
         else if (b.activeAction === "guard") b.stateTimer = activeCfg.actions.guard.activeSec;
         else if (b.activeAction === "feint") b.stateTimer = activeCfg.actions.feint.activeSec;
+        else if (b.activeAction === "signature_art") b.stateTimer = activeCfg.signatureArt.activeSec;
         else b.stateTimer = activeCfg.actions.special.activeSec;
       }
 
@@ -1154,6 +1142,42 @@ export function stepSimulation(
             const f = activeCfg.actions.feint;
             b.vx = -foeNx * f.backImpulse + foeTx * f.tangentImpulse;
             b.vz = -foeNz * f.backImpulse + foeTz * f.tangentImpulse;
+          } else if (b.activeAction === "signature_art") {
+            const art = activeCfg.signatureArt;
+            if (art.replaceVelocity) {
+              b.vx = foeNx * art.forwardSpeed + foeTx * art.tangentSpeed;
+              b.vz = foeNz * art.forwardSpeed + foeTz * art.tangentSpeed;
+            } else {
+              if (art.velScale !== 1) {
+                b.vx *= art.velScale;
+                b.vz *= art.velScale;
+              }
+              b.vx += foeNx * art.forwardSpeed + foeTx * art.tangentSpeed;
+              b.vz += foeNz * art.forwardSpeed + foeTz * art.tangentSpeed;
+            }
+            if (art.minVy > 0) b.vy = Math.max(b.vy, art.minVy);
+            if (art.rpmGain > 0) b.rpm = Math.min(b.maxRpm, b.rpm + art.rpmGain);
+            if (art.burstHeal > 0) b.burstHp = Math.min(b.maxBurstHp, b.burstHp + art.burstHeal);
+            if (art.surgeSec > 0) b.surgeBuffTimer = Math.max(b.surgeBuffTimer, art.surgeSec);
+            if (art.shieldSec > 0) b.shieldBuffTimer = Math.max(b.shieldBuffTimer, art.shieldSec);
+            if (art.aoeRadius > 0 && fDist < art.aoeRadius && !foe.ringOut && !foe.bursted) {
+              if (art.aoeRadialImpulse !== 0) {
+                foe.vx += foeNx * art.aoeRadialImpulse;
+                foe.vz += foeNz * art.aoeRadialImpulse;
+              }
+              if (art.aoeVy > 0) foe.vy = Math.max(foe.vy, art.aoeVy);
+              if (art.stealRpmCap > 0) {
+                const dr = Math.min(foe.rpm * art.stealRpmRatio, art.stealRpmCap);
+                foe.rpm = Math.max(0, foe.rpm - dr);
+                b.rpm = Math.min(b.maxRpm, b.rpm + dr);
+                if (art.stealBurstHeal > 0) b.burstHp = Math.min(b.maxBurstHp, b.burstHp + art.stealBurstHeal);
+              }
+              if (art.hitStopSec > 0) {
+                sim.hitStopTimer = Math.max(sim.hitStopTimer, art.hitStopSec);
+                b.specialFreezeConsumed = true;
+              }
+            }
+            dashTriggered = b.id;
           } else if (b.activeAction === "special") {
             const sp = activeCfg.actions.special;
             b.vx *= sp.velScale;
@@ -1171,8 +1195,10 @@ export function stepSimulation(
             if (sp.stealRadius > 0 && fDist < sp.stealRadius && !foe.ringOut && !foe.bursted) {
               applyCappedSpecialRpmDrain(b, foe, Math.min(foe.maxRpm * sp.stealRpmRatio, sp.stealRpmCap));
             }
-            if (sp.hitStopSec > 0 && fDist < 3.4) {
+            const specialHitRange = Math.max(2.2, sp.aoeRadius, sp.stealRadius);
+            if (sp.hitStopSec > 0 && fDist < specialHitRange && !foe.ringOut && !foe.bursted) {
               sim.hitStopTimer = Math.max(sim.hitStopTimer, sp.hitStopSec);
+              b.specialFreezeConsumed = true;
             }
           }
         }
@@ -1244,6 +1270,7 @@ export function stepSimulation(
             if (b.activeAction === "dash") b.stateTimer = activeCfg.actions.dash.recoverSec;
             else if (b.activeAction === "guard") b.stateTimer = activeCfg.actions.guard.recoverSec;
             else if (b.activeAction === "feint") b.stateTimer = activeCfg.actions.feint.recoverSec;
+            else if (b.activeAction === "signature_art") b.stateTimer = activeCfg.signatureArt.recoverSec;
             else b.stateTimer = activeCfg.actions.special.recoverSec;
           }
         }
@@ -1583,6 +1610,27 @@ export function stepSimulation(
       const sameSpin = b1.build.spinDirection === b2.build.spinDirection;
 
       // Direct hit while Meteor Dive, Aerial Lock, or Counter Lock is active triggers Core Slam!
+      const getSpecialHitStop = (actor: BladeState, cfg: BladeCombatConfig): number => {
+        if (actor.specialFreezeConsumed) return 0;
+        if (actor.state === "active" && actor.activeAction === "special") {
+          return cfg.actions.special.hitStopSec;
+        }
+        if (actor.state === "active" && actor.activeAction === "signature_art") {
+          return cfg.signatureArt.hitStopSec;
+        }
+        if (
+          actor.meteorDiveActive ||
+          actor.aerialTargetTimer > 0 ||
+          actor.counterLockActiveTimer > 0 ||
+          actor.zigzagPhaseTimer > 0
+        ) {
+          return cfg.actions.special.hitStopSec;
+        }
+        return 0;
+      };
+      const p1SpecialFreezeSec = getSpecialHitStop(b1, p1Cfg);
+      const p2SpecialFreezeSec = getSpecialHitStop(b2, p2Cfg);
+
       if (b1.meteorDiveActive || b1.aerialTargetTimer > 0 || b1.counterLockActiveTimer > 0) {
         const isPerfect = b1.targetLockPerfect;
         const isTargetLock = b1.aerialTargetTimer > 0 || b1.counterLockActiveTimer > 0;
@@ -1635,7 +1683,13 @@ export function stepSimulation(
 
       const p1Act = b1.state === "active" ? b1.activeAction : null;
       const p2Act = b2.state === "active" ? b2.activeAction : null;
-      const isDashClash = p1Act === "dash" || p2Act === "dash" || p1Act === "special" || p2Act === "special";
+      const isDashClash =
+        p1Act === "dash" ||
+        p2Act === "dash" ||
+        p1Act === "special" ||
+        p2Act === "special" ||
+        p1Act === "signature_art" ||
+        p2Act === "signature_art";
 
       // One unified Spirit meter: gains on real clashes!
       const spiritGain = 16 + Math.min(12, hitSpeed * 1.15);
@@ -1829,6 +1883,7 @@ export function stepSimulation(
         p1Awk ? p1Cfg.awakening.clashHitStopSec : 0,
         p2Awk ? p2Cfg.awakening.clashHitStopSec : 0
       );
+      const specialContactHitStop = Math.max(p1SpecialFreezeSec, p2SpecialFreezeSec);
       if (isBurst) {
         sim.hitStopTimer = 0.11;
         sim.cinematicTimer = 1.1;
@@ -1844,12 +1899,17 @@ export function stepSimulation(
           b2.vx += cNx * 2.2;
           b2.vz += cNz * 2.2;
         }
+        if (specialContactHitStop > 0) {
+          sim.hitStopTimer = Math.max(sim.hitStopTimer, specialContactHitStop);
+          if (p1SpecialFreezeSec > 0) b1.specialFreezeConsumed = true;
+          if (p2SpecialFreezeSec > 0) b2.specialFreezeConsumed = true;
+        }
         if (isHeavyHit || triangleCounters.length > 0) {
           sim.hitStopTimer = Math.max(sim.hitStopTimer, BATTLE_CONFIG.heavyHit.hitStopSec);
         } else if (awkClashHitStop > 0) {
           sim.hitStopTimer = awkClashHitStop;
         } else if (isDashClash) {
-          sim.hitStopTimer = 0.012;
+          sim.hitStopTimer = Math.max(sim.hitStopTimer, 0.012);
         }
       }
 

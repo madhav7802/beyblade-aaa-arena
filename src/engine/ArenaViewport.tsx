@@ -2127,6 +2127,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const camBasePos = new THREE.Vector3(0, 7.2, 10.8);
     const camLookCurrent = new THREE.Vector3(0, 0.35, 0);
     let camCurrentTilt = 0;
+    let p1PrevSpecialPhase = "idle";
+    let p2PrevSpecialPhase = "idle";
 
     // Maps screen-space horizontal/vertical keys (-1..1) onto the active camera XZ plane (with Top-cam yaw fallback)
     const toCameraWorldMove = (rawX: number, rawY: number): [number, number] => {
@@ -3069,6 +3071,52 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         rig.root.rotation.set(state.tiltX, 0, state.tiltZ);
         rig.spinner.rotation.y = state.spinAngle;
 
+        const isSpecialState =
+          (state.activeAction === "special" || state.activeAction === "signature_art") &&
+          !state.bursted &&
+          !state.ringOut;
+        const specialPhase = isSpecialState ? state.state : "idle";
+        const prevPhase = isP1 ? p1PrevSpecialPhase : p2PrevSpecialPhase;
+        const bladeTintHex =
+          parseInt(
+            (state.build.customColours?.emissive ?? getLayerById(state.build.layerId).emissiveColor).replace("#", ""),
+            16
+          ) || 0x38bdf8;
+        const secHex = (isP1 ? p1BaseTrailColor : p2BaseTrailColor).getHex();
+
+        if (isSpecialState && state.state === "windup") {
+          rig.root.position.y -= 0.045;
+          rig.spinner.scale.setScalar(0.95 + 0.05 * Math.sin(now * 0.045));
+          if (prevPhase !== "windup" || Math.floor(now * 0.025) !== Math.floor((now - rawDt * 1000) * 0.025)) {
+            sharedVfx.emitAwakeningStage("charge", state.x, state.y, state.z, bladeTintHex, secHex, 0.55);
+          }
+        } else {
+          rig.spinner.scale.setScalar(1.0);
+        }
+        if (isSpecialState && specialPhase === "active" && prevPhase === "windup") {
+          sharedVfx.emitShockwave(state.x, state.y + 0.14, state.z, bladeTintHex, 6.2, 0.32, 0.45);
+        } else if (isSpecialState && specialPhase === "recover" && prevPhase === "active") {
+          for (let v = 0; v < 6; v++) {
+            const ang = (v / 6) * Math.PI * 2;
+            sharedVfx.emitParticle({
+              x: state.x + Math.cos(ang) * 0.42,
+              y: state.y + 0.16,
+              z: state.z + Math.sin(ang) * 0.42,
+              vx: Math.cos(ang) * 2.8,
+              vy: 1.4 + (v % 2) * 0.9,
+              vz: Math.sin(ang) * 2.8,
+              life: 0.34,
+              size: 0.88,
+              grow: 0.8,
+              alpha: 0.42,
+              colorHex: v % 2 === 0 ? 0x94a3b8 : bladeTintHex,
+              mode: v % 2 === 0 ? 2 : 1,
+            });
+          }
+        }
+        if (isP1) p1PrevSpecialPhase = specialPhase;
+        else p2PrevSpecialPhase = specialPhase;
+
         const rpmNorm = Math.min(1, state.rpm / Math.max(1000, state.maxRpm));
         const linearSpeed = Math.hypot(state.vx, state.vz);
         const speedNorm = Math.min(1, linearSpeed / 12.5);
@@ -3126,6 +3174,10 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         const auraLevel =
           state.bursted || state.ringOut
             ? 0
+            : isSpecialState && state.state === "windup"
+            ? 0.72
+            : isSpecialState && state.state === "recover"
+            ? 0.42
             : state.specialBuffTimer > 0 || isCutsceneAwakening
             ? 1.0
             : state.spirit >= 100
@@ -3167,7 +3219,14 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
 
         if (rig.ownerHalo) {
           rig.ownerHalo.visible = !state.bursted && !state.ringOut;
-          rig.ownerHalo.rotation.y += rawDt * (isP1 ? 2.4 : -2.4);
+          rig.ownerHalo.rotation.y += rawDt * (isP1 ? 2.4 : -2.4) * (isSpecialState && state.state === "windup" ? 2.5 : 1.0);
+          rig.ownerHalo.scale.setScalar(
+            isSpecialState && state.state === "windup"
+              ? 0.76 + 0.22 * Math.sin(now * 0.03)
+              : isSpecialState && state.state === "recover"
+              ? 0.88
+              : 1.0
+          );
         }
 
         // Burst explosion piece separation (runs cleanly during finish slow-mo!)

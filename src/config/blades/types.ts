@@ -97,7 +97,17 @@ export interface BladeSpecialConfig {
   hitStopSec: number;
 }
 
+export const DEFAULT_SPECIAL_PHASE_TIMINGS = {
+  windupSec: 0.4,
+  hitStopSec: 0.08,
+  recoverSec: 0.28,
+} as const;
+
 export interface BladeSignatureArtConfig {
+  windupSec: number;
+  activeSec: number;
+  recoverSec: number;
+  hitStopSec: number;
   replaceVelocity: boolean;
   velScale: number;
   forwardSpeed: number;
