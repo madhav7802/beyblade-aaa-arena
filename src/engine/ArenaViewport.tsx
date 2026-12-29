@@ -2130,6 +2130,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const camBasePos = new THREE.Vector3(0, 7.2, 10.8);
     const camLookCurrent = new THREE.Vector3(0, 0.35, 0);
     let camCurrentTilt = 0;
+    let chaseDirX = 0;
+    let chaseDirZ = -1;
+    let dashCamBlend = 0;
     let p1PrevSpecialPhase = "idle";
     let p2PrevSpecialPhase = "idle";
 
@@ -3514,15 +3517,6 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         setTwoTopFinishCamera();
         desiredTilt = -0.04;
         targetFov = 49;
-      } else if (cameraModeRef.current === "worm") {
-        // Dramatic ringside Beyblade-X low angle hugging inside rim edge looking across both spinning tops
-        const angle = now * 0.00022 + orbitYawRef.current;
-        const lowRadius = Math.max(minSafe + 1.4, stadium.dishRadius * 1.06 * zoomMult);
-        const lowHeight = stadium.bowlDepth + stadium.rimHeight + 0.85;
-        camPosTarget.set(Math.cos(angle) * lowRadius, lowHeight, Math.sin(angle) * lowRadius);
-        lookTarget.set(midX * 0.75, Math.max(0.40, midY * 0.75 + 0.28), midZ * 0.75);
-        desiredTilt = Math.sin(now * 0.0012) * 0.04;
-        targetFov = 53;
       } else if (cameraModeRef.current === "top") {
         const topHeight = stadium.dishRadius * 2.18 * zoomMult;
         camPosTarget.set(Math.sin(orbitYawRef.current) * 1.25, topHeight, Math.cos(orbitYawRef.current) * 1.25);
@@ -3539,40 +3533,103 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         );
         lookTarget.set(midX * 0.75, 0.35, midZ * 0.75);
       } else {
-        // Entertainment Broadcast-Action Camera: always frames both tops cleanly with dynamic separation tracking
+        // Step 2: Eased Low Chase Cam behind player's top (action = dynamic low chase; worm/Low-Cam = extra-low hero chase)
+        const isLowMode = cameraModeRef.current === "worm";
         const isPre = phaseRef.current === "prelaunch" || phaseRef.current === "countdown";
-        const baseR = isPre
-          ? stadium.dishRadius * 1.24
-          : Math.max(
-              minSafe + 1.5,
-              Math.min(stadium.dishRadius * 1.75, stadium.dishRadius * 1.18 + sepBlades * 0.42)
-            );
-        const rAction = (baseR - Math.min(0.65, clashPulse * 0.55)) * zoomMult;
-        const autoPanYaw = isPre ? 0 : Math.atan2(midX, Math.max(4.5, stadium.dishRadius)) * 0.22;
-        const yaw = orbitYawRef.current + autoPanYaw;
-        const pitch = Math.max(0.26, Math.min(0.88, orbitPitchRef.current));
-        camPosTarget.set(
-          midX * 0.55 + Math.sin(yaw) * Math.cos(pitch) * rAction,
-          Math.sin(pitch) * rAction + Math.max(0.45, midY * 0.45),
-          midZ * 0.55 + Math.cos(yaw) * Math.cos(pitch) * rAction
-        );
-        lookTarget.set(midX * 0.85, Math.max(0.32, midY * 0.65 + 0.32), midZ * 0.85);
-        if (peakVel > 7.5 || clashPulse > 0.25) targetFov = 51;
-
-        // Dash chase camera: follows behind active dashing top while framing BOTH tops cleanly
-        if (
+        const isDashing =
           sim.p1.state === "active" &&
           sim.p1.activeAction === "dash" &&
           !(awakenSeq && awakenSeq.active) &&
-          !(clashCine?.active)
-        ) {
-          const vSpd = Math.hypot(sim.p1.vx, sim.p1.vz);
-          const fDx = vSpd > 0.5 ? sim.p1.vx / vSpd : (sim.p2.x - sim.p1.x) / Math.max(0.1, sepBlades);
-          const fDz = vSpd > 0.5 ? sim.p1.vz / vSpd : (sim.p2.z - sim.p1.z) / Math.max(0.1, sepBlades);
-          const chaseDist = Math.max(minSafe + 2.4, sepBlades * 0.92 + 4.8);
-          camPosTarget.set(sim.p1.x - fDx * chaseDist, sim.p1.y + 3.1, sim.p1.z - fDz * chaseDist);
-          lookTarget.set(midX * 0.72 + sim.p1.x * 0.28, Math.max(0.35, midY * 0.7 + 0.30), midZ * 0.72 + sim.p1.z * 0.28);
-          targetFov = 56;
+          !(clashCine?.active);
+
+        dashCamBlend += ((isDashing ? 1 : 0) - dashCamBlend) * (1 - Math.exp(-(isDashing ? 9.5 : 5.5) * Math.min(0.033, rawDt)));
+        const easedDash = dashCamBlend * dashCamBlend * (3 - 2 * dashCamBlend);
+
+        if (isPre) {
+          const preYaw = orbitYawRef.current;
+          const preR = stadium.dishRadius * (isLowMode ? 1.18 : 1.26) * zoomMult;
+          const preH = stadium.bowlDepth + stadium.rimHeight + (isLowMode ? 1.35 : 2.55);
+          camPosTarget.set(Math.sin(preYaw) * preR, preH, Math.cos(preYaw) * preR);
+          lookTarget.set(0, 0.35, 0);
+          targetFov = isLowMode ? 52 : 47;
+        } else {
+          // Smoothly track vector behind player's top toward rival + player's momentum, allowing manual yaw offset
+          const dxFoe = sim.p2.x - sim.p1.x;
+          const dzFoe = sim.p2.z - sim.p1.z;
+          const distFoe = Math.hypot(dxFoe, dzFoe) || 1;
+          const foeDirX = dxFoe / distFoe;
+          const foeDirZ = dzFoe / distFoe;
+          const p1Spd = Math.hypot(sim.p1.vx, sim.p1.vz);
+          const velDirX = p1Spd > 0.6 ? sim.p1.vx / p1Spd : foeDirX;
+          const velDirZ = p1Spd > 0.6 ? sim.p1.vz / p1Spd : foeDirZ;
+          // Prioritize keeping rival in forward cone while banking cleanly with player dash velocity
+          const velWeight = 0.22 + easedDash * 0.26;
+          let goalDirX = foeDirX * (1 - velWeight) + velDirX * velWeight;
+          let goalDirZ = foeDirZ * (1 - velWeight) + velDirZ * velWeight;
+          const gLen = Math.hypot(goalDirX, goalDirZ) || 1;
+          goalDirX /= gLen;
+          goalDirZ /= gLen;
+
+          // Subtle user yaw offset relative to default 0.18 rad
+          const userYawDelta = orbitYawRef.current - 0.18;
+          if (Math.abs(userYawDelta) > 0.01) {
+            const cy = Math.cos(userYawDelta);
+            const sy = Math.sin(userYawDelta);
+            const rxD = goalDirX * cy - goalDirZ * sy;
+            const rzD = goalDirX * sy + goalDirZ * cy;
+            goalDirX = rxD;
+            goalDirZ = rzD;
+          }
+
+          const dirEase = 1 - Math.exp(-(3.4 + easedDash * 3.8) * Math.min(0.033, rawDt));
+          chaseDirX += (goalDirX - chaseDirX) * dirEase;
+          chaseDirZ += (goalDirZ - chaseDirZ) * dirEase;
+          const cLen = Math.hypot(chaseDirX, chaseDirZ) || 1;
+          chaseDirX /= cLen;
+          chaseDirZ /= cLen;
+
+          const baseChaseDist = Math.max(
+            minSafe + (isLowMode ? 0.85 : 1.35),
+            Math.min(stadium.dishRadius * 1.48, 3.85 + sepBlades * 0.36 + easedDash * 0.95)
+          ) * zoomMult;
+          const chaseHeight =
+            (isLowMode ? 1.55 : 2.18) +
+            Math.min(1.1, sepBlades * 0.08) +
+            easedDash * 0.36;
+
+          camPosTarget.set(
+            sim.p1.x - chaseDirX * baseChaseDist,
+            Math.max(sim.p1.y + (isLowMode ? 1.35 : 1.85), stadium.bowlDepth + chaseHeight),
+            sim.p1.z - chaseDirZ * baseChaseDist
+          );
+          // When trailing near the outer perimeter, glide along the interior rail wall so the stadium rim never clips in front of the player's blade
+          const innerChaseR = stadium.dishRadius - 0.42;
+          const rawChaseR = Math.hypot(camPosTarget.x, camPosTarget.z);
+          if (rawChaseR > innerChaseR) {
+            const camAng = Math.atan2(camPosTarget.z, camPosTarget.x);
+            const p1Ang = Math.atan2(sim.p1.z, sim.p1.x);
+            const angDiff = Math.atan2(Math.sin(camAng - p1Ang), Math.cos(camAng - p1Ang));
+            const swingSign = Math.abs(angDiff) > 0.05 ? Math.sign(angDiff) : 1;
+            const clampX = (camPosTarget.x / rawChaseR) * innerChaseR;
+            const clampZ = (camPosTarget.z / rawChaseR) * innerChaseR;
+            const distNow = Math.hypot(clampX - sim.p1.x, clampZ - sim.p1.z);
+            if (distNow < minSafe + 0.55) {
+              const targetArc = Math.min(1.15, (minSafe + 0.75 - distNow) / Math.max(2.0, innerChaseR));
+              const swungAng = camAng + swingSign * targetArc;
+              camPosTarget.x = Math.cos(swungAng) * innerChaseR;
+              camPosTarget.z = Math.sin(swungAng) * innerChaseR;
+            } else {
+              camPosTarget.x = clampX;
+              camPosTarget.z = clampZ;
+            }
+          }
+          lookTarget.set(
+            sim.p1.x * 0.36 + sim.p2.x * 0.64,
+            Math.max(0.32, midY * 0.68 + 0.34),
+            sim.p1.z * 0.36 + sim.p2.z * 0.64
+          );
+          desiredTilt = easedDash * 0.028 * Math.sign(chaseDirX * velDirZ - chaseDirZ * velDirX);
+          targetFov = (isLowMode ? 53 : 50) + easedDash * 5.0 + (peakVel > 8.0 || clashPulse > 0.25 ? 2.0 : 0);
         }
       }
 
@@ -3663,7 +3720,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         heavyZoomTarget = null;
       }
 
-      // Enforce safe camera distance (>= 2 top-widths) on BOTH camPosTarget AND lerped camBasePos so camera NEVER enters either top
+      // Enforce safe camera distance (>= 2 top-widths) AND rim wall clearance so camera never clips into blades or arena rim
       const enforceSafeCamDist = (vec: THREE.Vector3) => {
         if (cameraModeRef.current === "top") return;
         for (let pass = 0; pass < 2; pass++) {
@@ -3686,11 +3743,52 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             }
           }
         }
+        // Clear the stadium wall/rail cleanly AND guarantee neither blade's line-of-sight is occluded by the outer rim
+        const camRadial = Math.hypot(vec.x, vec.z);
+        const wallBlockR = stadium.dishRadius - 0.24;
+        if (camRadial >= wallBlockR - 0.35) {
+          const wallTopY = getDishHeight(stadium.dishRadius, 0, stadium) + stadium.rimHeight * 1.06;
+          let minRimCamY = wallTopY + 0.72 + Math.max(0, camRadial - stadium.dishRadius) * 0.24;
+          for (const b of [sim.p1, sim.p2]) {
+            if (b.ringOut) continue;
+            const bR = Math.hypot(b.x, b.z);
+            if (bR < wallBlockR && camRadial > wallBlockR) {
+              const toCamX = vec.x - b.x;
+              const toCamZ = vec.z - b.z;
+              const toCamLen = Math.hypot(toCamX, toCamZ) || 1;
+              const edgeReach = Math.min(BLADE_COLLISION_RADIUS * 0.9, Math.max(0, wallBlockR - 0.06 - bR));
+              const samplePts: Array<[number, number, number]> = [
+                [b.x, b.y - 0.12, b.z],
+                ...(edgeReach > 0.08
+                  ? [[b.x + (toCamX / toCamLen) * edgeReach, b.y - 0.08, b.z + (toCamZ / toCamLen) * edgeReach] as [number, number, number]]
+                  : []),
+              ];
+              for (const [px, py, pz] of samplePts) {
+                const dxW = vec.x - px;
+                const dzW = vec.z - pz;
+                const aW = dxW * dxW + dzW * dzW;
+                if (aW > 0.001) {
+                  const bW = 2 * (px * dxW + pz * dzW);
+                  const cW = px * px + pz * pz - wallBlockR * wallBlockR;
+                  const disc = bW * bW - 4 * aW * cW;
+                  if (disc > 0) {
+                    const tCross = (-bW + Math.sqrt(disc)) / (2 * aW);
+                    if (tCross > 0.04 && tCross < 1.0) {
+                      const rayOverRimY = py + (wallTopY + 0.34 - py) / Math.max(0.24, tCross);
+                      minRimCamY = Math.max(minRimCamY, rayOverRimY);
+                    }
+                  }
+                }
+              }
+            }
+          }
+          vec.y = Math.max(vec.y, minRimCamY);
+        }
       };
       enforceSafeCamDist(camPosTarget);
 
-      // Step 5 Framing Guarantee: verify BOTH active tops stay comfortably inside viewport frustum (never clipped at edge)
-      if (!sim.p1.ringOut && !sim.p2.ringOut) {
+      // Step 2 Rival Screen-Safe Pull-Back: if rival or player is off-screen or near edge, ease camera smoothly back
+      if (!sim.p1.ringOut && !sim.p2.ringOut && cameraModeRef.current !== "top") {
         const aspect = Math.max(0.8, camera.aspect || 1.6);
         const halfFovV = THREE.MathUtils.degToRad(Math.max(camera.fov, targetFov)) * 0.5;
         const tanV = Math.tan(halfFovV);
@@ -3702,13 +3800,11 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         const fnx = vFwdX / fLen;
         const fny = vFwdY / fLen;
         const fnz = vFwdZ / fLen;
-        // Camera right = normalize(cross(fwd, worldUp))
         let rx = -fnz;
         let rz = fnx;
         const rLen = Math.hypot(rx, rz) || 1;
         rx /= rLen;
         rz /= rLen;
-        // Camera up = cross(right, fwd)
         const ux = -rz * fny;
         const uy = rz * fnx - rx * fnz;
         const uz = rx * fny;
@@ -3716,26 +3812,26 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         let maxPullRatio = 1.0;
         for (const top of [sim.p1, sim.p2]) {
           const dx = top.x - camPosTarget.x;
-          const dy = top.y + 0.35 - camPosTarget.y;
+          const dy = top.y + 0.25 - camPosTarget.y;
           const dz = top.z - camPosTarget.z;
           const depth = dx * fnx + dy * fny + dz * fnz;
-          const hOff = Math.abs(dx * rx + dz * rz) + BLADE_COLLISION_RADIUS * 1.9;
-          const vOff = Math.abs(dx * ux + dy * uy + dz * uz) + 0.95;
-          if (depth <= 1.2) {
+          const hOff = Math.abs(dx * rx + dz * rz) + BLADE_COLLISION_RADIUS * 1.45;
+          const vOff = Math.abs(dx * ux + dy * uy + dz * uz) + 0.52;
+          if (depth <= 1.65) {
             maxPullRatio = Math.max(maxPullRatio, 1.55);
           } else {
-            // Keep both tops safely inside central arena viewport below top HUD & above bottom controls
-            const needH = hOff / Math.max(0.15, tanH * 0.68 * depth);
-            const needV = vOff / Math.max(0.15, tanV * 0.56 * depth);
+            const needH = hOff / Math.max(0.15, tanH * 0.80 * depth);
+            const needV = vOff / Math.max(0.15, tanV * 0.78 * depth);
             maxPullRatio = Math.max(maxPullRatio, needH, needV);
           }
         }
         if (maxPullRatio > 1.01) {
-          const clampedPull = Math.min(2.45, maxPullRatio);
+          const clampedPull = Math.min(2.65, maxPullRatio);
           camPosTarget.x = lookTarget.x - vFwdX * clampedPull;
           camPosTarget.y = Math.max(camPosTarget.y, lookTarget.y - vFwdY * clampedPull);
           camPosTarget.z = lookTarget.z - vFwdZ * clampedPull;
-          targetFov = Math.min(60, targetFov + (clampedPull - 1.0) * 10);
+          targetFov = Math.min(62, targetFov + (clampedPull - 1.0) * 11);
+          enforceSafeCamDist(camPosTarget);
         }
       }
 
