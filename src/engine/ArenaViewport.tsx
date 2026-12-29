@@ -118,6 +118,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
   const mountRef = useRef<HTMLDivElement | null>(null);
   const p1TagRef = useRef<HTMLDivElement | null>(null);
   const p2TagRef = useRef<HTMLDivElement | null>(null);
+  const p1MoveTagRef = useRef<HTMLSpanElement | null>(null);
+  const p2MoveTagRef = useRef<HTMLSpanElement | null>(null);
   const flashOverlayRef = useRef<HTMLDivElement | null>(null);
   const speedLinesOverlayRef = useRef<HTMLDivElement | null>(null);
   const slowMoOverlayRef = useRef<HTMLDivElement | null>(null);
@@ -206,9 +208,12 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
   const [reducedFlash, setReducedFlash] = useState<boolean>(false);
   const [canSkipAwakening, setCanSkipAwakening] = useState<boolean>(false);
   const [showMoveSet, setShowMoveSet] = useState<boolean>(BATTLE_CONFIG.hud.moveListDefaultOpen);
-  const [spinFinishBanner, setSpinFinishBanner] = useState<{
+  const [finishBanner, setFinishBanner] = useState<{
+    finishTitle: string;
+    subtitle: string;
     winnerName: string;
-    isPlayerWin: boolean;
+    scoreLine: string;
+    variant: "burst" | "spin" | "ringout";
   } | null>(null);
   const [cutscene, setCutscene] = useState<{
     uid: number;
@@ -881,9 +886,17 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const p2TrailHex = p2Build.customColours?.emissive ?? p2Layer.emissiveColor;
     const p1TrailMesh = createRibbonTrail(p1TrailHex);
     const p2TrailMesh = createRibbonTrail(p2TrailHex);
+    const p1TipTrailMesh = createRibbonTrail("#7dd3fc");
+    const p2TipTrailMesh = createRibbonTrail("#fb923c");
+    (p1TipTrailMesh.material as THREE.MeshBasicMaterial).opacity = 0.82;
+    (p2TipTrailMesh.material as THREE.MeshBasicMaterial).opacity = 0.82;
     const p1BaseTrailColor = new THREE.Color(p1TrailHex);
     const p2BaseTrailColor = new THREE.Color(p2TrailHex);
     const railBlueTrailColor = new THREE.Color(0x38bdf8);
+    let p1LastMoveLabel = "";
+    let p1LastMoveUntil = 0;
+    let p2LastMoveLabel = "";
+    let p2LastMoveUntil = 0;
 
     // Preload Cutscene Artworks off-screen so Special triggers have zero decode hitch
     const p1CfgInit = getBladeCombatConfig(p1Build.layerId);
@@ -1605,7 +1618,11 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       awakenLightOrb.visible = false;
       awakenPillar.visible = false;
       awakenStrikeOrb.visible = false;
-      setSpinFinishBanner(null);
+      setFinishBanner(null);
+      p1LastMoveLabel = "";
+      p1LastMoveUntil = 0;
+      p2LastMoveLabel = "";
+      p2LastMoveUntil = 0;
       fpsFrames = 0;
       fpsAccum = 0;
       maxFrameMs = 0;
@@ -1643,6 +1660,10 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       p1TrailMesh.geometry.attributes.position.needsUpdate = true;
       (p2TrailMesh.geometry.attributes.position as THREE.BufferAttribute).array.fill(0);
       p2TrailMesh.geometry.attributes.position.needsUpdate = true;
+      (p1TipTrailMesh.geometry.attributes.position as THREE.BufferAttribute).array.fill(0);
+      p1TipTrailMesh.geometry.attributes.position.needsUpdate = true;
+      (p2TipTrailMesh.geometry.attributes.position as THREE.BufferAttribute).array.fill(0);
+      p2TipTrailMesh.geometry.attributes.position.needsUpdate = true;
     };
 
     const spawnClashVfx = (
@@ -2774,6 +2795,15 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
 
             stepOut.dodgeEvents.forEach((de) => {
               const deActor = de.owner === "p1" ? sim.p1 : sim.p2;
+              const deCfg = getBladeCombatConfig(deActor.build.layerId);
+              const dodgeLabel = `${deCfg.presentation.dodgeTrail} Dodge`.toUpperCase();
+              if (de.owner === "p1") {
+                p1LastMoveLabel = dodgeLabel;
+                p1LastMoveUntil = sim.elapsed + 1.1;
+              } else {
+                p2LastMoveLabel = dodgeLabel;
+                p2LastMoveUntil = sim.elapsed + 1.1;
+              }
               emitBladeDodgeTrail(deActor, de.x, de.y, de.z, de.colorHex);
               soundEngine.playDash();
               triggerSpeedLines(240);
@@ -2846,6 +2876,13 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             if (stepOut.comboTriggered) {
               const ct = stepOut.comboTriggered;
               const actor = ct.owner === "p1" ? sim.p1 : sim.p2;
+              if (ct.owner === "p1") {
+                p1LastMoveLabel = ct.moveName.toUpperCase();
+                p1LastMoveUntil = sim.elapsed + 1.3;
+              } else {
+                p2LastMoveLabel = ct.moveName.toUpperCase();
+                p2LastMoveUntil = sim.elapsed + 1.3;
+              }
               const actorLayer = getLayerById(actor.build.layerId);
               const actorOwnerName = ct.owner === "p1" ? p1NameRef.current : p2NameRef.current;
               const bladeTitle = actor.build.name || actorLayer.name;
@@ -2914,31 +2951,39 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           const winOwner = sim.result.winner === "p2" ? "p2" : "p1";
           const winLayer = getLayerById(winOwner === "p1" ? p1Build.layerId : p2Build.layerId);
           const winName = winOwner === "p1" ? p1NameRef.current : p2NameRef.current;
+          const scoreSummary = `${sim.result.p1RpmRemaining} - ${sim.result.p2RpmRemaining} RPM · ${sim.result.clashCount} CLASHES · ${sim.result.maxImpactForce} N`;
           if (isSpinFinish) {
-            setSpinFinishBanner({
+            setFinishBanner({
+              finishTitle: "SPIN FINISH!",
+              subtitle: "OUT OF STAMINA · 0 RPM",
               winnerName: sim.result.winner === "draw" ? "DRAW" : winName,
-              isPlayerWin: sim.result.winner === "p1",
+              scoreLine: scoreSummary,
+              variant: "spin",
             });
           } else {
-            const finishLabel =
-              sim.result.finishType === "BURST_FINISH"
-                ? "BURST FINISH!!"
-                : sim.result.finishType === "RING_OUT"
-                ? "RING OUT KNOCKOUT!"
-                : "DOUBLE KNOCKOUT DRAW!";
-            const finishAccent =
-              sim.result.finishType === "BURST_FINISH" ? "#facc15" : "#ef4444";
+            const finishTitle = isBurstFinish
+              ? "BURST FINISH!"
+              : sim.result.finishType === "RING_OUT"
+              ? "RING OUT KNOCKOUT!"
+              : "DOUBLE KNOCKOUT!";
+            setFinishBanner({
+              finishTitle,
+              subtitle: isBurstFinish ? "CHASSIS BURST SHATTER" : "STADIUM PERIMETER EXIT",
+              winnerName: sim.result.winner === "draw" ? "DRAW" : winName,
+              scoreLine: scoreSummary,
+              variant: isBurstFinish ? "burst" : "ringout",
+            });
             announceCutsceneRef.current({
               owner: winOwner,
               badgeLabel: `MATCH FINISHER · ${sim.result.durationSec}s · ${sim.result.clashCount} CLASHES`,
               ownerName: winName,
               bladeName: winName.toUpperCase().includes("VULCAN") ? "Vulcan Torq" : winLayer.name,
               elementLabel: winLayer.elementLabel ?? winLayer.subtitle,
-              specialName: finishLabel,
+              specialName: finishTitle,
               abilityName: `${sim.result.winner === "draw" ? "TIE MATCH" : `${winName} WINS`}`,
-              abilityDesc: `Peak Impact ${sim.result.maxImpactForce} N`,
+              abilityDesc: scoreSummary,
               image: winLayer.cutsceneImage,
-              accentColor: finishAccent,
+              accentColor: isBurstFinish ? "#ef4444" : "#f43f5e",
               durationMs: BATTLE_CONFIG.hud.bannerDurationMs,
               priority: true,
             });
@@ -2996,14 +3041,14 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               sSlot.growRate = 0;
               sSlot.baseOpacity = 0.88;
             };
-            emitTipSpark(sim.p1, 0x38bdf8);
-            emitTipSpark(sim.p2, 0xf97316);
+            emitTipSpark(sim.p1, p1BaseTrailColor.getHex());
+            emitTipSpark(sim.p2, p2BaseTrailColor.getHex());
           }
         }
 
         if (sim.finished && sim.result && pendingResultTriggered && finishSlowMoTimer <= 0.05 && phaseRef.current === "battling") {
           phaseRef.current = "finished";
-          setSpinFinishBanner(null);
+          setFinishBanner(null);
           showSlowMoBadge(null);
           setPhase("finished");
           setResult(sim.result);
@@ -3012,11 +3057,12 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         }
       }
 
-      // Sync 3D blade rigs, speed-responsive motion blur, elemental auras & tapered 3D ribbon trails
+      // Sync 3D blade rigs, speed-responsive motion blur, elemental auras & tapered 3D ribbon + tip spark trails
       const syncRig = (
         rig: Blade3DRig,
         state: ArenaSimulation["p1"],
         trailMesh: THREE.Mesh,
+        tipTrailMesh: THREE.Mesh,
         isP1: boolean
       ) => {
         rig.root.position.set(state.x, state.y, state.z);
@@ -3137,8 +3183,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           rig.discGroup.position.set(0, 0, 0);
         }
 
-        // Update 3D Tapered Energy Ribbon Geometry
+        // Update 3D Tapered Energy Ribbon + Razor-Thin Tip Contact Spark Trail
         const arr = (trailMesh.geometry.attributes.position as THREE.BufferAttribute).array as Float32Array;
+        const tipArr = (tipTrailMesh.geometry.attributes.position as THREE.BufferAttribute).array as Float32Array;
         for (let i = 0; i < TRAIL_SEGMENTS; i++) {
           const pt = state.trail[i] ?? state.trail[state.trail.length - 1] ?? state;
           const nextPt = state.trail[Math.min(state.trail.length - 1, i + 1)] ?? pt;
@@ -3161,12 +3208,23 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           arr[idx6 + 3] = pt.x - px * halfWidth;
           arr[idx6 + 4] = pt.y + 0.08;
           arr[idx6 + 5] = pt.z - pz * halfWidth;
+
+          const tipW = (1 - i / TRAIL_SEGMENTS) * (0.022 + speedNorm * 0.018);
+          const groundTipY = getDishHeight(pt.x, pt.z, sim.stadium) + 0.028;
+          const onBowl = pt.y <= groundTipY + 0.22;
+          tipArr[idx6] = pt.x + px * (onBowl ? tipW : 0);
+          tipArr[idx6 + 1] = groundTipY;
+          tipArr[idx6 + 2] = pt.z + pz * (onBowl ? tipW : 0);
+          tipArr[idx6 + 3] = pt.x - px * (onBowl ? tipW : 0);
+          tipArr[idx6 + 4] = groundTipY;
+          tipArr[idx6 + 5] = pt.z - pz * (onBowl ? tipW : 0);
         }
         trailMesh.geometry.attributes.position.needsUpdate = true;
+        tipTrailMesh.geometry.attributes.position.needsUpdate = true;
       };
 
-      syncRig(p1Rig, sim.p1, p1TrailMesh, true);
-      syncRig(p2Rig, sim.p2, p2TrailMesh, false);
+      syncRig(p1Rig, sim.p1, p1TrailMesh, p1TipTrailMesh, true);
+      syncRig(p2Rig, sim.p2, p2TrailMesh, p2TipTrailMesh, false);
 
       // Update Aerial Target-Lock Reticle around opponent
       const lockOwner =
@@ -3681,6 +3739,16 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       };
       projectTag(p1TagRef.current, sim.p1, 1.85);
       projectTag(p2TagRef.current, sim.p2, 0.98);
+      if (p1MoveTagRef.current) {
+        const activeP1Tag = sim.elapsed < p1LastMoveUntil ? p1LastMoveLabel : "";
+        p1MoveTagRef.current.style.display = activeP1Tag ? "inline-block" : "none";
+        if (activeP1Tag) p1MoveTagRef.current.textContent = activeP1Tag;
+      }
+      if (p2MoveTagRef.current) {
+        const activeP2Tag = sim.elapsed < p2LastMoveUntil ? p2LastMoveLabel : "";
+        p2MoveTagRef.current.style.display = activeP2Tag ? "inline-block" : "none";
+        if (activeP2Tag) p2MoveTagRef.current.textContent = activeP2Tag;
+      }
 
       // Update HUD directly via DOM refs at 20Hz (ZERO React re-renders during live battle!)
       hudAccum += rawDt;
@@ -3897,6 +3965,10 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       (p1TrailMesh.material as THREE.Material).dispose();
       p2TrailMesh.geometry.dispose();
       (p2TrailMesh.material as THREE.Material).dispose();
+      p1TipTrailMesh.geometry.dispose();
+      (p1TipTrailMesh.material as THREE.Material).dispose();
+      p2TipTrailMesh.geometry.dispose();
+      (p2TipTrailMesh.material as THREE.Material).dispose();
       allPools.forEach((s) => (s.mesh.material as THREE.Material).dispose());
       moteGeo.dispose();
       moteMat.dispose();
@@ -3946,7 +4018,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       {/* Three.js Canvas Mount */}
       <div ref={mountRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
 
-      {/* Screen-Projected Floating Overhead Ownership Pointers (Sleek Anime Micro-Tags) */}
+      {/* Screen-Projected Floating Overhead Ownership Pointers + Move-Name Tags */}
       <div
         ref={p1TagRef}
         className="pointer-events-none absolute left-0 top-0 will-change-transform flex flex-col items-center"
@@ -3955,6 +4027,11 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         <div className="px-2 py-0.5 -skew-x-6 bg-cyan-400 text-slate-950 font-display font-black text-[10px] tracking-wider uppercase shadow-[0_0_10px_rgba(34,211,238,0.65)] border border-white/60 whitespace-nowrap">
           <span className="inline-block skew-x-6">YOU · {p1Name}</span>
         </div>
+        <span
+          ref={p1MoveTagRef}
+          style={{ display: "none" }}
+          className="mt-0.5 px-1.5 py-0.2 rounded bg-slate-950/90 border border-cyan-300/60 text-cyan-200 font-mono-tech font-bold text-[9px] uppercase tracking-wider whitespace-nowrap"
+        />
         <div className="w-0 h-0 border-l-[5px] border-r-[5px] border-t-[6px] border-l-transparent border-r-transparent border-t-cyan-400" />
       </div>
 
@@ -3966,35 +4043,40 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         <div className="px-2 py-0.5 -skew-x-6 bg-rose-600 text-white font-display font-black text-[10px] tracking-wider uppercase shadow-[0_0_10px_rgba(244,63,94,0.65)] border border-white/40 whitespace-nowrap">
           <span className="inline-block skew-x-6">{p2Mode === "local_p2" ? "P2" : "ENEMY"} · {p2Name}</span>
         </div>
+        <span
+          ref={p2MoveTagRef}
+          style={{ display: "none" }}
+          className="mt-0.5 px-1.5 py-0.2 rounded bg-slate-950/90 border border-rose-400/60 text-rose-200 font-mono-tech font-bold text-[9px] uppercase tracking-wider whitespace-nowrap"
+        />
         <div className="w-0 h-0 border-l-[5px] border-r-[5px] border-t-[6px] border-l-transparent border-r-transparent border-t-rose-500" />
       </div>
 
-      {/* Animated Slide-In SPIN FINISH Banner */}
-      {spinFinishBanner && (
+      {/* Red Diagonal Finish Banner (Burst Finish / Ring Out / Spin Finish + Score) */}
+      {finishBanner && (
         <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center overflow-hidden">
           <style>{`
             @keyframes sbSpinSlideIn {
-              0% { transform: translateX(-110%) skewX(-10deg); opacity: 0; }
-              65% { transform: translateX(3%) skewX(-10deg); opacity: 1; }
-              100% { transform: translateX(0%) skewX(-10deg); opacity: 1; }
+              0% { transform: translateX(-110%) skewX(-12deg); opacity: 0; }
+              65% { transform: translateX(3%) skewX(-12deg); opacity: 1; }
+              100% { transform: translateX(0%) skewX(-12deg); opacity: 1; }
             }
           `}</style>
           <div
-            style={{ animation: "sbSpinSlideIn 480ms cubic-bezier(0.16, 1, 0.3, 1) forwards" }}
-            className={`px-10 py-5 border-y-2 shadow-[0_0_50px_rgba(0,0,0,0.85)] backdrop-blur-md text-center ${
-              spinFinishBanner.isPlayerWin
+            style={{ animation: "sbSpinSlideIn 440ms cubic-bezier(0.16, 1, 0.3, 1) forwards" }}
+            className={`w-[92%] max-w-2xl px-10 py-5 border-y-2 shadow-[0_0_55px_rgba(244,63,94,0.45)] backdrop-blur-md text-center ${
+              finishBanner.variant === "spin"
                 ? "bg-slate-950/92 border-emerald-400"
-                : "bg-slate-950/92 border-rose-500"
+                : "bg-gradient-to-r from-red-950/95 via-rose-900/92 to-slate-950/95 border-rose-500"
             }`}
           >
-            <div className="text-[11px] font-display font-bold uppercase tracking-[0.35em] text-amber-300">
-              OUT OF STAMINA · 0 RPM
+            <div className="text-[11px] font-mono-tech font-bold uppercase tracking-[0.35em] text-amber-300">
+              {finishBanner.subtitle}
             </div>
-            <div className="font-display text-4xl md:text-5xl font-black italic uppercase tracking-wider text-white drop-shadow-[0_3px_18px_rgba(52,211,153,0.75)]">
-              SPIN FINISH!
+            <div className="sb-heading text-4xl md:text-5xl font-black italic uppercase tracking-wider text-white drop-shadow-[0_3px_18px_rgba(244,63,94,0.85)]">
+              {finishBanner.finishTitle}
             </div>
             <div className="mt-1 text-xs font-display font-bold uppercase tracking-widest text-cyan-200">
-              {spinFinishBanner.winnerName} PREVAILS
+              {finishBanner.winnerName} WINS · {finishBanner.scoreLine}
             </div>
           </div>
         </div>
