@@ -381,6 +381,23 @@ export const PERFORMANCE_TIPS: PerformanceTip[] = [
 
 export const STADIUMS: StadiumConfig[] = [
   {
+    id: "rail_ring",
+    mapId: "rail_ring",
+    name: "Rail Ring",
+    subtitle: "Map Spec · Speed Rails & Twins",
+    arenaShape: "classic_bowl",
+    dishRadius: 9.0,
+    bowlDepth: 1.35,
+    rimHeight: 0.72,
+    xtremeRailBoost: 1.30,
+    floorFrictionMod: 0.94,
+    ringOutOpenings: 2,
+    floorHexColor: "#0c1526",
+    neonAccentColor: "#22d3ee",
+    secondaryNeonColor: "#f59e0b",
+    description: "Loaded from maps.json (Phase 1): shared R=9.0m arena with symmetric spawns [-0.6R, 0] / [+0.6R, 0].",
+  },
+  {
     id: "cyber_caldera",
     name: "Cyber Caldera",
     subtitle: "Grand Pro X-Stadium",

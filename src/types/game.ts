@@ -11,6 +11,7 @@ export type GameMode =
   | "practice";
 
 export type StadiumId =
+  | "rail_ring"
   | "cyber_caldera"
   | "hyper_vortex"
   | "titanium_bastion"
@@ -232,6 +233,7 @@ export interface CareerOpponent {
 
 export interface StadiumConfig {
   id: StadiumId;
+  mapId?: "rail_ring" | "pillar_gates" | "crate_cross" | "twin_orbit";
   name: string;
   subtitle: string;
   arenaShape: ArenaShapeType;

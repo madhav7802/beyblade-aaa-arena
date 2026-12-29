@@ -26,6 +26,7 @@ import {
 } from "@/config/blades/types";
 import { BATTLE_CONFIG } from "@/engine/battleConfig";
 import { ClashState, resolveClash, updateTilt } from "@/engine/clash.mjs";
+import { loadRailRingMap } from "@/engine/mapLoader";
 
 export type { ActionDirectionVariant, MovementPatternType, TopActionState, TopActionType };
 
@@ -283,6 +284,8 @@ export function createInitialSimulation(
   const p1Stats = computeBuildPhysics(p1Build, p1Upgrades);
   const p2Stats = computeBuildPhysics(p2Build, p2Upgrades);
 
+  const mapSpec = stadium.mapId === "rail_ring" ? loadRailRingMap(stadium.dishRadius) : null;
+
   const initBlade = (
     id: "p1" | "p2",
     build: BladeBuild,
@@ -292,8 +295,15 @@ export function createInitialSimulation(
   ): BladeState => {
     const rad = (launch.angleDeg * Math.PI) / 180;
     const baseRadius = stadium.dishRadius * 0.56;
-    const startX = sideSign * baseRadius * Math.cos(rad * 0.5);
-    const startZ = sideSign * baseRadius * Math.sin(rad * 0.5) + sideSign * 0.7;
+    let startX = sideSign * baseRadius * Math.cos(rad * 0.5);
+    let startZ = sideSign * baseRadius * Math.sin(rad * 0.5) + sideSign * 0.7;
+    if (mapSpec) {
+      const sp = id === "p1" ? mapSpec.spawns[0] : mapSpec.spawns[1];
+      const cosR = Math.cos(rad * 0.25);
+      const sinR = Math.sin(rad * 0.25);
+      startX = sp.x * cosR - sp.z * sinR;
+      startZ = sp.x * sinR + sp.z * cosR;
+    }
 
     const dirSign = launch.spinDir === "cw" ? -1 : 1;
     const len = Math.hypot(startX, startZ) || 1;

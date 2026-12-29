@@ -3,6 +3,7 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { Reflector } from "three/examples/jsm/objects/Reflector.js";
 import { StadiumConfig } from "@/types/game";
 import { getDishHeight, getStadiumPillars, isAngleInPocket } from "@/engine/BattlePhysics";
+import { loadRailRingMap } from "@/engine/mapLoader";
 
 const stadiumGltfLoader = new GLTFLoader();
 const stadiumGlbCache = new Map<string, Promise<THREE.Group | null>>();
@@ -502,6 +503,25 @@ export function buildStadiumMesh(stadium: StadiumConfig): BuiltStadium {
     clampGroup.add(piston);
     clampGroups.push(clampGroup);
     group.add(clampGroup);
+  }
+
+  if (stadium.mapId === "rail_ring") {
+    const loadedMap = loadRailRingMap(stadium.dishRadius);
+    loadedMap.spawns.forEach((sp, idx) => {
+      const sy = getDishHeight(sp.x, sp.z, stadium) + 0.025;
+      const padMat = new THREE.MeshBasicMaterial({
+        color: idx === 0 ? 0x38bdf8 : 0xf43f5e,
+        transparent: true,
+        opacity: 0.72,
+      });
+      const padRing = new THREE.Mesh(
+        new THREE.RingGeometry(loadedMap.topRadius * 1.15, loadedMap.topRadius * 1.55, 28),
+        padMat
+      );
+      padRing.rotation.x = -Math.PI / 2;
+      padRing.position.set(sp.x, sy, sp.z);
+      group.add(padRing);
+    });
   }
 
   // === 3B. ARENA-TYPE DISTINCT 3D ARCHITECTURE ===
