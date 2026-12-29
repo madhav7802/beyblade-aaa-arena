@@ -461,7 +461,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
 
   const triggerManualSpecial = (who: "p1" | "p2") => {
     const sim = simRef.current;
-    if (!sim || phaseRef.current !== "battling") return;
+    if (!sim || phaseRef.current !== "battling" || pausedRef.current) return;
     if (who === "p1" && sim.p1.spirit >= 100 && sim.p1.state === "idle") {
       pendingActionsRef.current.p1Action = "special";
     } else if (who === "p2" && sim.p2.spirit >= 100 && sim.p2.state === "idle") {
@@ -470,13 +470,21 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
   };
 
   const triggerManualDash = (who: "p1" | "p2") => {
-    if (phaseRef.current !== "battling") return;
-    if (who === "p1") pendingActionsRef.current.p1Action = "dash";
-    else pendingActionsRef.current.p2Action = "dash";
+    if (phaseRef.current !== "battling" || pausedRef.current) return;
+    if (who === "p1") {
+      const sim = simRef.current;
+      if (sim && sim.p1.targetLockWindowTimer > 0) {
+        pendingActionsRef.current.p1ComboMove = "target_lock_finisher";
+      } else {
+        pendingActionsRef.current.p1Action = "dash";
+      }
+    } else {
+      pendingActionsRef.current.p2Action = "dash";
+    }
   };
 
   const triggerManualGuard = (who: "p1" | "p2", backHeld = false) => {
-    if (phaseRef.current !== "battling") return;
+    if (phaseRef.current !== "battling" || pausedRef.current) return;
     if (who === "p1") {
       pendingActionsRef.current.p1Action = "guard";
       pendingActionsRef.current.p1BackHeld = backHeld;
@@ -487,14 +495,14 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
   };
 
   const triggerManualJump = (who: "p1" | "p2") => {
-    if (phaseRef.current !== "battling") return;
+    if (phaseRef.current !== "battling" || pausedRef.current) return;
     if (who === "p1") pendingActionsRef.current.p1Jump = true;
     else pendingActionsRef.current.p2Jump = true;
   };
 
   const triggerManualDodge = () => {
     const sim = simRef.current;
-    if (!sim || phaseRef.current !== "battling") return;
+    if (!sim || phaseRef.current !== "battling" || pausedRef.current) return;
     const vx = sim.p1.vx;
     const vz = sim.p1.vz;
     const spd = Math.hypot(vx, vz);
@@ -509,13 +517,13 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
   };
 
   const triggerManualCombo = (who: "p1" | "p2", kind: ComboMoveKind) => {
-    if (phaseRef.current !== "battling") return;
+    if (phaseRef.current !== "battling" || pausedRef.current) return;
     if (who === "p1") pendingActionsRef.current.p1ComboMove = kind;
     else pendingActionsRef.current.p2ComboMove = kind;
   };
 
   const triggerManualMoveCard = (who: "p1" | "p2", kind: ComboMoveKind) => {
-    if (phaseRef.current !== "battling") return;
+    if (phaseRef.current !== "battling" || pausedRef.current) return;
     if (kind === "special") triggerManualSpecial(who);
     else if (kind === "guard") triggerManualGuard(who, false);
     else if (kind === "feint") triggerManualGuard(who, true);
@@ -525,7 +533,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
 
   const triggerUnifiedSpecial = () => {
     const sim = simRef.current;
-    if (!sim || phaseRef.current !== "battling") return;
+    if (!sim || phaseRef.current !== "battling" || pausedRef.current) return;
     if (sim.p1.targetLockWindowTimer > 0) {
       pendingActionsRef.current.p1ComboMove = "target_lock_finisher";
     } else if (sim.p1.counterLockWindowTimer > 0 || sim.p1.freeCounterTimer > 0) {
@@ -2146,6 +2154,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     let lastXPressMs = 0;
     let lastWasdTapCode = "";
     let lastWasdTapMs = 0;
+    let zConsumedAsCombo = false;
+    let lastLeftTouchTapMs = 0;
 
     const getTapAxes = (code: string, allowWasd: boolean): [number, number] | null => {
       if (code === "ArrowLeft" || (allowWasd && code === "KeyA")) return [-1, 0];
@@ -2175,8 +2185,11 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
 
       if (phaseRef.current === "prelaunch" && !e.repeat) {
         if (e.code === "Space" || e.code === "Enter") {
-          const tag = (e.target as HTMLElement | null)?.tagName;
-          if (tag !== "BUTTON" && tag !== "INPUT") {
+          const el = e.target as HTMLElement | null;
+          const tag = el?.tagName;
+          const isRangeInput = tag === "INPUT" && (el as HTMLInputElement).type === "range";
+          const isTextEntry = (tag === "INPUT" && !isRangeInput) || tag === "TEXTAREA" || tag === "SELECT";
+          if (!isTextEntry && (e.code === "Space" || tag !== "BUTTON")) {
             e.preventDefault();
             triggerConfirmRef.current();
           }
@@ -2262,8 +2275,11 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           }
         } else if (e.code === "KeyZ" || (allowWasd && e.code === "KeyF")) {
           // Z -> Primary Strike Dash, Gold Target-Lock Finisher, Meteor Slam in air, or Zig-Zag/Signature via arrow rhythm
+          zConsumedAsCombo = false;
+          const upHeld = keys.has("ArrowUp") || (allowWasd && keys.has("KeyW"));
           if (sim && sim.p1.targetLockWindowTimer > 0) {
             pendingActionsRef.current.p1ComboMove = "target_lock_finisher";
+            zConsumedAsCombo = true;
           } else if (
             sim &&
             (keys.has("Space") ||
@@ -2271,10 +2287,13 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               sim.p1.y > getDishHeight(sim.p1.x, sim.p1.z, sim.stadium) + 0.35)
           ) {
             pendingActionsRef.current.p1ComboMove = "meteor_strike";
-          } else if (lastHorizTapMs && nowMs - lastHorizTapMs < 360 && sim && sim.p1.comboArtCooldown <= 0 && !keys.has("ArrowUp")) {
+            zConsumedAsCombo = true;
+          } else if (lastHorizTapMs && nowMs - lastHorizTapMs < 360 && sim && sim.p1.comboArtCooldown <= 0 && !upHeld) {
             pendingActionsRef.current.p1ComboMove = "zigzag_blitz";
+            zConsumedAsCombo = true;
           } else if (lastVertTapMs && nowMs - lastVertTapMs < 360 && sim && sim.p1.comboArtCooldown <= 0) {
             pendingActionsRef.current.p1ComboMove = "signature_art";
+            zConsumedAsCombo = true;
           } else {
             pendingActionsRef.current.p1Action = "dash";
           }
@@ -2359,6 +2378,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     };
     const clearAllHeldInputs = () => {
       inputLayer.clearHeld();
+      zConsumedAsCombo = false;
       pointerDragging = false;
       dragPointerId = null;
       pendingActionsRef.current.p1Action = null;
@@ -2372,7 +2392,10 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       pendingActionsRef.current.p2Jump = false;
       pendingActionsRef.current.p2ComboMove = null;
     };
-    const onKeyUp = (e: KeyboardEvent) => keys.delete(e.code);
+    const onKeyUp = (e: KeyboardEvent) => {
+      keys.delete(e.code);
+      if (e.code === "KeyZ" || e.code === "KeyF") zConsumedAsCombo = false;
+    };
     const onWindowBlur = () => clearAllHeldInputs();
     const onVisibilityChange = () => {
       if (document.hidden) clearAllHeldInputs();
@@ -2403,8 +2426,23 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         const rect = (container ?? renderer.domElement).getBoundingClientRect();
         const localX = e.clientX - rect.left;
         const localY = e.clientY - rect.top;
-        // Floating left-half joystick (multi-touch independent of right-side buttons)
-        if (phaseRef.current === "battling" && !pausedRef.current && localX <= rect.width * 0.56 && inputLayer.joyPointerId === null) {
+        // Floating left-half joystick (allow countdown pre-grip + pointer capture + double-tap 360° Dodge!)
+        if (
+          (phaseRef.current === "battling" || phaseRef.current === "countdown") &&
+          !pausedRef.current &&
+          localX <= rect.width * 0.56 &&
+          inputLayer.joyPointerId === null
+        ) {
+          const nowTouchMs = performance.now();
+          if (phaseRef.current === "battling" && nowTouchMs - lastLeftTouchTapMs <= 260) {
+            lastLeftTouchTapMs = 0;
+            triggerManualDodge();
+          } else {
+            lastLeftTouchTapMs = nowTouchMs;
+          }
+          try {
+            renderer.domElement.setPointerCapture(e.pointerId);
+          } catch {}
           inputLayer.startJoystick(e.pointerId, localX, localY);
           return;
         }
@@ -2497,6 +2535,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const toCameraWorldMove = (rawX: number, rawY: number): [number, number] => {
       const mag = Math.hypot(rawX, rawY);
       if (mag < 0.001) return [0, 0];
+      const scale = Math.min(1, mag);
       const nx = rawX / mag;
       const ny = rawY / mag;
       camera.getWorldDirection(camDirVec);
@@ -2505,7 +2544,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       const fwdZ = fwdLen > 0.05 ? camDirVec.z / fwdLen : -Math.cos(orbitYawRef.current);
       const rightX = -fwdZ;
       const rightZ = fwdX;
-      return [rightX * nx - fwdX * ny, rightZ * nx - fwdZ * ny];
+      return [(rightX * nx - fwdX * ny) * scale, (rightZ * nx - fwdZ * ny) * scale];
     };
 
     const animate = (now: number) => {
@@ -2911,7 +2950,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         // Build P1 unified input: Camera-relative steering from Keyboard (Arrows/WASD) + Touch Floating Joystick
         const allowWasdAlias = p2ModeRef.current !== "local_p2";
         const steer = pausedRef.current ? { x: 0, y: 0 } : inputLayer.getSteerAxes(allowWasdAlias);
-        const moveDown = keys.has("ArrowDown") || (allowWasdAlias && keys.has("KeyS")) || steer.y > 0.65;
+        const moveDown = keys.has("ArrowDown") || (allowWasdAlias && keys.has("KeyS")) || steer.y > 0.72;
         const [p1MoveX, p1MoveZ] = toCameraWorldMove(steer.x, steer.y);
         const p1ActionReq: "dash" | "guard" | "special" | null = pausedRef.current
           ? null
@@ -2924,7 +2963,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             keys.has("ShiftLeft") ||
             keys.has("ShiftRight")
           ? "guard"
-          : pendingActionsRef.current.p1Action === "dash" || keys.has("KeyZ")
+          : pendingActionsRef.current.p1Action === "dash" || (!zConsumedAsCombo && keys.has("KeyZ"))
           ? "dash"
           : null;
         const p1Input: ControlInput = {
@@ -2936,7 +2975,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             pendingActionsRef.current.p1Action === "feint" ||
             moveDown,
           dodgeDir: pendingActionsRef.current.p1DodgeDir,
-          jump: pendingActionsRef.current.p1Jump || keys.has("Space"),
+          jump: pendingActionsRef.current.p1Jump,
           comboMove: pendingActionsRef.current.p1ComboMove,
           sharpControl: true,
         };
@@ -4456,7 +4495,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           touchDashBtnRef.current.dataset.ready = canDash ? "true" : "false";
         }
         if (touchSpBtnRef.current) {
-          const spReady = sim.p1.comboArtCooldown <= 0 || sim.p1.targetLockWindowTimer > 0 || sim.p1.counterLockWindowTimer > 0 || sim.p1.freeCounterTimer > 0;
+          const canState = sim.p1.state === "idle" || sim.p1.state === "recover";
+          const spReady = (canState && sim.p1.comboArtCooldown <= 0) || sim.p1.targetLockWindowTimer > 0 || sim.p1.counterLockWindowTimer > 0 || sim.p1.freeCounterTimer > 0;
           touchSpBtnRef.current.disabled = !spReady;
           touchSpBtnRef.current.dataset.ready = sim.p1.targetLockWindowTimer > 0 || sim.p1.counterLockWindowTimer > 0 ? "sweet" : spReady ? "true" : "false";
         }

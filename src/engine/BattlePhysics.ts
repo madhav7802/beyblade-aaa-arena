@@ -665,7 +665,10 @@ function resolveRequestedInput(
   const moveNz = moveMag > 0.15 ? input.moveZ / moveMag : 0;
   const dotForward = moveNx * nx + moveNz * nz;
   const dotSide = Math.abs(moveNx * tx + moveNz * tz);
-  const isBack = Boolean(input.backHeld) || (moveMag > 0.15 && dotForward <= -0.35);
+  const isBack =
+    input.backHeld !== undefined
+      ? Boolean(input.backHeld)
+      : moveMag > 0.15 && dotForward <= -0.35;
 
   let req: "dash" | "guard" | "feint" | "special" | null = null;
   if (input.action === "special" || input.special) req = "special";
@@ -894,7 +897,7 @@ export function stepSimulation(
       const chosenMove = moves.find((m) => m.kind === input.comboMove) ?? moves[0];
       const tuning = activeCfg.moveTuning;
 
-      if (input.comboMove === "zigzag_blitz" && b.comboArtCooldown <= 0 && b.state === "idle") {
+      if (input.comboMove === "zigzag_blitz" && b.comboArtCooldown <= 0 && (b.state === "idle" || b.state === "recover")) {
         const z = tuning.zigzag;
         b.vx = foeTx * z.lateralSpeed + foeNx * z.forwardSpeed;
         b.vz = foeTz * z.lateralSpeed + foeNz * z.forwardSpeed;
@@ -933,7 +936,7 @@ export function stepSimulation(
         dashTriggered = b.id;
         comboHandled = true;
         comboTriggered = { owner: b.id, kind: "meteor_strike", moveName: chosenMove.name, shortEffect: chosenMove.shortEffect, colorHex: activeLayer.emissiveColor };
-      } else if (input.comboMove === "signature_art" && b.comboArtCooldown <= 0 && b.state === "idle") {
+      } else if (input.comboMove === "signature_art" && b.comboArtCooldown <= 0 && (b.state === "idle" || b.state === "recover")) {
         const art = activeCfg.signatureArt;
         b.comboArtCooldown = 3.0;
         b.spirit = Math.min(100, b.spirit + 10 * b.stats.ultimateChargeRate);
@@ -1027,9 +1030,10 @@ export function stepSimulation(
       jumpTriggered = b.id;
     }
 
-    // Airborne Dash slams down into Meteor Dive (ignore initial 0.45s launch drop)!
+    // Airborne Dash slams down into Meteor Dive (ignore initial 0.45s launch drop & avoid double-spending after Meteor Dive)!
     if (
       !comboHandled &&
+      !b.meteorDiveActive &&
       (input.action === "dash" || input.dash) &&
       (didJump || (b.y > groundY + 0.40 && (sim.elapsed > 0.45 || b.jumpCooldown > 0))) &&
       b.spirit >= 15
