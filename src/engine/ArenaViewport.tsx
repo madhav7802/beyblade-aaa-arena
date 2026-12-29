@@ -1817,40 +1817,51 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       z: number,
       force: number,
       isBurst: boolean,
-      isDashClash: boolean
+      isDashClash: boolean,
+      dirX = 1,
+      dirZ = 0
     ) => {
       clashPulse = Math.min(1.0, clashPulse + (isBurst ? 0.95 : isDashClash ? 0.65 : 0.42 + force * 0.22));
       const p1ColHex = p1BaseTrailColor.getHex();
       const p2ColHex = p2BaseTrailColor.getHex();
-      sharedVfx.emitCollision(x, y, z, force, isDashClash ? p1ColHex : p2ColHex, isDashClash, isBurst);
-      if (force >= BATTLE_CONFIG.heavyHit.impactForceThreshold || isDashClash) {
-        sharedVfx.emitCollision(x, y, z, force * 0.72, p1ColHex, isDashClash, isBurst);
-      }
+      sharedVfx.emitCollision(
+        x,
+        y,
+        z,
+        force,
+        isDashClash ? p1ColHex : p2ColHex,
+        isDashClash,
+        isBurst,
+        dirX,
+        dirZ
+      );
 
-      // Light clashes stay subtle; heavy/burst clashes fire sparks in BOTH blades' colours!
+      // Pooled spark spray focused along the real impact direction (forward jet + minor ricochet)
       const isLightClash = !isBurst && !isDashClash && force < BATTLE_CONFIG.heavyHit.impactForceThreshold;
       const sparkCount = isLightClash
         ? 6
-        : Math.min(BATTLE_CONFIG.flash.maxClashParticles - 4, isBurst ? 14 : Math.round(6 + force * 4));
+        : Math.min(BATTLE_CONFIG.flash.maxClashParticles - 4, isBurst ? 14 : Math.round(7 + force * 4));
+      const baseAngle = Math.atan2(dirZ, dirX);
       for (let i = 0; i < sparkCount; i++) {
         const s = allocSlot(sparkPool);
         s.active = true;
         s.mesh.visible = true;
-        const angle = (i / Math.max(1, sparkCount)) * Math.PI * 2 + Math.random() * 0.35;
-        s.mesh.position.set(x + Math.cos(angle) * 0.30, y + 0.10, z + Math.sin(angle) * 0.30);
-        const speed = (isBurst ? 11.5 : 7.5) * (0.65 + Math.random() * 0.6);
+        const forwardJet = i % 4 !== 3;
+        const angle = (forwardJet ? baseAngle : baseAngle + Math.PI) + (Math.random() - 0.5) * 0.72;
+        s.mesh.position.set(x + Math.cos(angle) * 0.24, y + 0.10, z + Math.sin(angle) * 0.24);
+        const speed = (isBurst ? 11.5 : 8.2) * (0.68 + Math.random() * 0.56);
         s.mesh.rotation.set(0, -angle, 0);
         s.mesh.scale.setScalar(0.85);
         (s.mesh.material as THREE.MeshBasicMaterial).color.setHex(
-          isBurst && i % 3 === 2 ? 0xfacc15 : i % 2 === 0 ? p1ColHex : p2ColHex
+          isBurst && i % 3 === 2 ? 0xfacc15 : i % 3 === 1 ? 0xf97316 : i % 2 === 0 ? p1ColHex : p2ColHex
         );
         s.vx = Math.cos(angle) * speed;
-        s.vy = 2.4 + Math.random() * 4.2;
+        s.vy = 2.2 + Math.random() * 3.8;
         s.vz = Math.sin(angle) * speed;
         s.life = 0;
-        s.maxLife = isBurst ? 0.44 : 0.26;
+        s.maxLife = isBurst ? 0.42 : 0.25;
         s.growRate = 0;
-        s.baseOpacity = 0.72;
+        s.baseOpacity = 0.76;
       }
 
       const chipCount = isBurst ? 4 : 2;
@@ -2815,21 +2826,28 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             stepsRun += 1;
 
             stepOut.clashes.forEach((c) => {
-              spawnClashVfx(c.x, c.y, c.z, c.force, c.isBurst, c.isDashClash);
+              spawnClashVfx(c.x, c.y, c.z, c.force, c.isBurst, c.isDashClash, c.impactDirX, c.impactDirZ);
               vfxContactVec.set(c.x, c.y, c.z);
-              vfx.impact(vfxContactVec, Math.max(0.5, Math.min(1.5, c.force)), c.isHeavyHit || c.isBurst);
+              vfx.impact(vfxContactVec, Math.max(0.5, Math.min(1.5, c.force)), c.isHeavyHit || c.isBurst, {
+                x: c.impactDirX,
+                z: c.impactDirZ,
+              });
               const diveStart = BATTLE_CONFIG.awakening.chargeSec + BATTLE_CONFIG.awakening.riseSec + BATTLE_CONFIG.awakening.roarSec;
               const diveEnd = diveStart + BATTLE_CONFIG.awakening.strikeSec;
               if (awakenSeq && awakenSeq.active && awakenSeq.t >= diveStart && awakenSeq.t < diveEnd && !awakenSeq.strikeImpactDone) {
                 awakenSeq.strikeImpactDone = true;
-                shakeIntensity = Math.max(shakeIntensity, reducedFlashRef.current ? 0.05 : 0.16);
+                shakeIntensity = Math.max(shakeIntensity, reducedFlashRef.current ? 0.04 : 0.12);
                 spawnElementalBurst(c.x, c.y, c.z, awakenSeq.owner === "p1" ? p1Build.layerId : p2Build.layerId);
               }
-              if (c.isHeavyHit && !c.isBurst) {
+              // Light camera shake on real clashes, scaled conservatively so readability stays crisp
+              if (!c.isBurst) {
+                const lightShake = c.isHeavyHit || c.isStrongClash || c.isDashClash ? 0.095 : 0.042;
                 shakeIntensity = Math.max(
                   shakeIntensity,
-                  Math.min(reducedFlashRef.current ? 0.04 : 0.14, c.force * 0.11)
+                  Math.min(reducedFlashRef.current ? 0.035 : 0.11, lightShake * Math.max(0.7, c.force))
                 );
+              }
+              if (c.isHeavyHit && !c.isBurst) {
                 heavyZoomTimer = BATTLE_CONFIG.heavyHit.quickZoomDurationSec;
                 heavyZoomTarget = { x: c.x, y: c.y, z: c.z };
                 sharedVfx.emitShockwave(
@@ -2842,13 +2860,14 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                   0.85
                 );
                 const hSparkCap = Math.min(BATTLE_CONFIG.flash.maxClashParticles, BATTLE_CONFIG.heavyHit.radialSparkCount);
+                const impBaseAng = Math.atan2(c.impactDirZ, c.impactDirX);
                 for (let sp = 0; sp < hSparkCap; sp++) {
                   const sSlot = allocSlot(sparkPool);
                   sSlot.active = true;
                   sSlot.mesh.visible = true;
-                  const ang = (sp / hSparkCap) * Math.PI * 2;
-                  const spd = 8.5 + (sp % 3) * 2.5;
-                  sSlot.mesh.position.set(c.x + Math.cos(ang) * 0.34, c.y + 0.15, c.z + Math.sin(ang) * 0.34);
+                  const ang = (sp % 4 !== 3 ? impBaseAng : impBaseAng + Math.PI) + (Math.random() - 0.5) * 0.78;
+                  const spd = 8.8 + (sp % 3) * 2.4;
+                  sSlot.mesh.position.set(c.x + Math.cos(ang) * 0.28, c.y + 0.15, c.z + Math.sin(ang) * 0.28);
                   sSlot.mesh.rotation.set(0, -ang, 0);
                   sSlot.mesh.scale.setScalar(0.85);
                   (sSlot.mesh.material as THREE.MeshBasicMaterial).color.setHex(
@@ -2888,7 +2907,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                   cz: c.z,
                   startYaw: orbitYawRef.current,
                 };
-                spawnClashVfx(c.x, c.y + 0.12, c.z, 1.35, false, true);
+                spawnClashVfx(c.x, c.y + 0.12, c.z, 1.35, false, true, c.impactDirX, c.impactDirZ);
               }
               if (c.isBurst) {
                 soundEngine.playBurst();

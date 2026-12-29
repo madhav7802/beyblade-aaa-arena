@@ -74,6 +74,8 @@ export interface ClashEvent {
   y: number;
   z: number;
   force: number;
+  impactDirX: number;
+  impactDirZ: number;
   isBurst: boolean;
   isSpecial: boolean;
   isDashClash: boolean;
@@ -1600,6 +1602,21 @@ export function stepSimulation(
       const cx = (b1.x + b2.x) * 0.5;
       const cy = (b1.y + b2.y) * 0.5 + 0.15;
       const cz = (b1.z + b2.z) * 0.5;
+      const sepDx = b2.x - b1.x;
+      const sepDz = b2.z - b1.z;
+      const sepDist = Math.hypot(sepDx, sepDz) || 1;
+      const normX = sepDx / sepDist;
+      const normZ = sepDz / sepDist;
+      const tanX = -normZ;
+      const tanZ = normX;
+      const relVx = b1.vx - b2.vx;
+      const relVz = b1.vz - b2.vz;
+      const tanSign = relVx * tanX + relVz * tanZ >= 0 ? 1 : -1;
+      const impRawX = relVx * 0.65 + tanX * tanSign * 3.5;
+      const impRawZ = relVz * 0.65 + tanZ * tanSign * 3.5;
+      const impLen = Math.hypot(impRawX, impRawZ) || 1;
+      const impactDirX = impRawX / impLen;
+      const impactDirZ = impRawZ / impLen;
 
       const p1Cfg = getBladeCombatConfig(b1.build.layerId);
       const p2Cfg = getBladeCombatConfig(b2.build.layerId);
@@ -1904,7 +1921,7 @@ export function stepSimulation(
           if (p1SpecialFreezeSec > 0) b1.specialFreezeConsumed = true;
           if (p2SpecialFreezeSec > 0) b2.specialFreezeConsumed = true;
         }
-        if (isHeavyHit || triangleCounters.length > 0) {
+        if (isHeavyHit || isStrongClash || triangleCounters.length > 0) {
           sim.hitStopTimer = Math.max(sim.hitStopTimer, BATTLE_CONFIG.heavyHit.hitStopSec);
         } else if (awkClashHitStop > 0) {
           sim.hitStopTimer = awkClashHitStop;
@@ -1923,6 +1940,8 @@ export function stepSimulation(
         y: cy,
         z: cz,
         force: impactForceNorm,
+        impactDirX,
+        impactDirZ,
         isBurst,
         isSpecial: p1Awk || p2Awk,
         isDashClash: isDashClash || hitSpeed > 7.5,

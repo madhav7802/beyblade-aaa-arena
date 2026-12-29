@@ -66,7 +66,9 @@ export interface SharedVfxSystem {
     force: number,
     colorHex: number,
     isDashClash: boolean,
-    isBurst: boolean
+    isBurst: boolean,
+    dirX?: number,
+    dirZ?: number
   ) => void;
   emitDash: (x: number, y: number, z: number, dirX: number, dirZ: number, colorHex: number) => void;
   emitSpecialMove: (x: number, y: number, z: number, kind: ComboMoveKind, colorHex: number) => void;
@@ -317,21 +319,21 @@ export function createSharedVfxSystem(): SharedVfxSystem {
     mesh.visible = false;
     mesh.rotation.x = -Math.PI / 4;
     group.add(mesh);
-    return { mesh, mat, active: false, life: 0, maxLife: 0.16, maxScale: 2.2 };
+    return { mesh, mat, active: false, life: 0, maxLife: 0.15, maxScale: 1.85 };
   });
   let nextFlareIdx = 0;
-  const emitClashFlare = (x: number, y: number, z: number, colorHex: number, maxScale: number) => {
+  const emitClashFlare = (x: number, y: number, z: number, colorHex: number, maxScale: number, flareAngle = 0) => {
     const fl = flareSlots[nextFlareIdx];
     nextFlareIdx = (nextFlareIdx + 1) % MAX_FLARES;
     fl.active = true;
     fl.life = 0;
-    fl.maxLife = 0.16;
-    fl.maxScale = maxScale;
+    fl.maxLife = 0.15;
+    fl.maxScale = Math.min(2.2, maxScale);
     fl.mat.uniforms["uProgress"].value = 0;
     fl.mat.uniforms["uColor"].value.setHex(colorHex);
     fl.mesh.position.set(x, y, z);
-    fl.mesh.rotation.z = (Math.random() - 0.5) * 0.45;
-    fl.mesh.scale.setScalar(0.35);
+    fl.mesh.rotation.z = flareAngle + (Math.random() - 0.5) * 0.25;
+    fl.mesh.scale.setScalar(0.32);
     fl.mesh.visible = true;
   };
 
@@ -425,49 +427,55 @@ export function createSharedVfxSystem(): SharedVfxSystem {
     force,
     colorHex,
     isDashClash,
-    isBurst
+    isBurst,
+    dirX = 1,
+    dirZ = 0
   ) => {
+    const baseAngle = Math.atan2(dirZ, dirX);
     emitShockwave(
       x,
       y + 0.08,
       z,
       isBurst ? 0xfacc15 : colorHex,
-      isBurst ? 6.2 : 3.8,
-      isBurst ? 0.42 : 0.24
+      isBurst ? 5.6 : 3.4,
+      isBurst ? 0.38 : 0.22
     );
     emitClashFlare(
       x,
       y + 0.22,
       z,
       isBurst ? 0xfacc15 : isDashClash ? 0x38bdf8 : colorHex,
-      isBurst ? 3.2 : isDashClash ? 2.45 : 1.75
+      isBurst ? 2.15 : isDashClash ? 1.85 : 1.45,
+      baseAngle
     );
 
     const sparkCount = isBurst ? 12 : Math.min(10, Math.round(5 + force * 4));
     const streakCount = isBurst ? 10 : isDashClash ? 7 : Math.min(6, Math.round(3 + force * 3));
     for (let k = 0; k < streakCount; k++) {
-      const a = Math.random() * Math.PI * 2;
-      const spd = (isBurst ? 14 : isDashClash ? 12 : 9.5) * (0.65 + Math.random() * 0.6);
+      const forwardJet = k % 4 !== 3;
+      const a = (forwardJet ? baseAngle : baseAngle + Math.PI) + (Math.random() - 0.5) * 0.72;
+      const spd = (isBurst ? 14 : isDashClash ? 12 : 9.5) * (0.68 + Math.random() * 0.56);
       emitStreak(
-        x, y + 0.14, z,
-        Math.cos(a) * spd, 2.2 + Math.random() * 4.8, Math.sin(a) * spd,
+        x + Math.cos(a) * 0.16, y + 0.14, z + Math.sin(a) * 0.16,
+        Math.cos(a) * spd, 2.0 + Math.random() * 4.4, Math.sin(a) * spd,
         k % 2 === 0 ? colorHex : 0xfacc15,
-        isBurst ? 0.34 : 0.22,
+        isBurst ? 0.32 : 0.22,
         isBurst ? 0.56 : 0.42
       );
     }
     for (let i = 0; i < sparkCount; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const spd = (isBurst ? 11.5 : 8.0) * (0.55 + Math.random() * 0.75);
+      const forwardJet = i % 4 !== 3;
+      const a = (forwardJet ? baseAngle : baseAngle + Math.PI) + (Math.random() - 0.5) * 0.78;
+      const spd = (isBurst ? 11.5 : 8.2) * (0.6 + Math.random() * 0.65);
       emitParticle({
-        x: x + Math.cos(a) * 0.28,
+        x: x + Math.cos(a) * 0.22,
         y: y + 0.12,
-        z: z + Math.sin(a) * 0.28,
+        z: z + Math.sin(a) * 0.22,
         vx: Math.cos(a) * spd,
-        vy: 2.6 + Math.random() * 4.8,
+        vy: 2.4 + Math.random() * 4.2,
         vz: Math.sin(a) * spd,
-        life: isBurst ? 0.46 : 0.28,
-        size: isBurst ? 1.05 : 0.78,
+        life: isBurst ? 0.44 : 0.26,
+        size: isBurst ? 1.0 : 0.76,
         alpha: 0.72,
         colorHex: i % 2 === 0 ? colorHex : 0xf97316,
         mode: 0,

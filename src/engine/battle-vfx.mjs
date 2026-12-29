@@ -56,12 +56,19 @@ export function createBattleVFX(scene) {
     r.mesh.visible = true;
   }
 
-  function impact(pos, strength = 1, isHeavy = true) {
+  function impact(pos, strength = 1, isHeavy = true, impactDir = null) {
     const count = isHeavy ? spikes.length : 8;
     const scaleBias = isHeavy ? strength : strength * 0.45;
+    const hasDir = impactDir && (Math.abs(impactDir.x) > 0.01 || Math.abs(impactDir.z) > 0.01);
+    const baseAng = hasDir ? Math.atan2(impactDir.z, impactDir.x) : 0;
     for (let i = 0; i < count; i++) {
       const s = spikes[i];
-      s.dir.set(Math.random() - 0.5, Math.random() * 0.55 + 0.08, Math.random() - 0.5).normalize();
+      if (hasDir) {
+        const ang = (i % 4 !== 3 ? baseAng : baseAng + Math.PI) + (Math.random() - 0.5) * 0.75;
+        s.dir.set(Math.cos(ang), 0.16 + Math.random() * 0.42, Math.sin(ang)).normalize();
+      } else {
+        s.dir.set(Math.random() - 0.5, Math.random() * 0.55 + 0.08, Math.random() - 0.5).normalize();
+      }
       s.mesh.position.copy(pos).addScaledVector(s.dir, 0.26);
       s.mesh.quaternion.setFromUnitVectors(UP, s.dir);
       s.t = 0;
