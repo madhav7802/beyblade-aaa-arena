@@ -502,11 +502,11 @@ export function createBlade3DRig(
             map: assignedChipTex,
             emissiveMap: assignedChipTex,
             emissive: new THREE.Color(0xffffff),
-            emissiveIntensity: 0.10,
+            emissiveIntensity: 0.24,
             color: new THREE.Color(0xffffff),
             metalness: 0.08,
-            roughness: 0.34,
-            envMapIntensity: 0.62,
+            roughness: 0.30,
+            envMapIntensity: 1.25,
           });
         }
 
@@ -518,14 +518,14 @@ export function createBlade3DRig(
           return new THREE.MeshStandardMaterial({
             color: coreCol,
             emissive: isAccentSub ? coreCol.clone() : emissiveCol.clone(),
-            emissiveIntensity: isAccentSub ? 0.24 : 0.04,
+            emissiveIntensity: isAccentSub ? 0.34 : 0.12,
             metalness: 0.14,
-            roughness: Math.max(std.roughness ?? 0.26, 0.22),
+            roughness: Math.max(std.roughness ?? 0.24, 0.20),
             roughnessMap: layerGrainTex,
             transparent: Boolean(std.transparent),
             opacity: std.opacity ?? 1.0,
             side: std.transparent ? THREE.DoubleSide : THREE.FrontSide,
-            envMapIntensity: 0.78,
+            envMapIntensity: 1.25,
           });
         }
 
@@ -579,14 +579,14 @@ export function createBlade3DRig(
             map: std.map ?? null,
             roughnessMap: std.roughnessMap ?? layerGrainTex,
             metalnessMap: std.metalnessMap ?? null,
-            metalness: isProjected ? 0.54 : isGoldAccent ? 0.80 : Math.min(0.76, Math.max(0.64, std.metalness ?? 0.72)),
-            roughness: isProjected ? 0.30 : 0.26,
+            metalness: isProjected ? 0.58 : isGoldAccent ? 0.84 : Math.min(0.80, Math.max(0.68, std.metalness ?? 0.76)),
+            roughness: isProjected ? 0.24 : 0.22,
             normalMap: isProjected ? null : steelNormalTex,
             normalScale: new THREE.Vector2(0.12, 0.12),
-            envMapIntensity: 0.84,
+            envMapIntensity: 1.55,
             emissiveMap: std.map ?? null,
             emissive: std.map ? new THREE.Color(0xffffff) : armorCol.clone(),
-            emissiveIntensity: std.map ? 0.03 : 0.05,
+            emissiveIntensity: std.map ? 0.10 : 0.12,
           });
         }
 

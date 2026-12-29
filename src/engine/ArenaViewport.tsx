@@ -619,7 +619,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const hemi = new THREE.HemisphereLight(0x8fa8c8, 0x060a14, 0.48);
     scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xfff1dc, 1.48);
+    const keyLight = new THREE.DirectionalLight(0xfff5e4, 2.15);
     keyLight.position.set(6.5, 18.5, 8.5);
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.set(1024, 1024);
@@ -634,8 +634,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     keyLight.shadow.normalBias = 0.04;
     scene.add(keyLight);
 
-    const topFillLight = new THREE.PointLight(0xeef6ff, 0.45, 24);
-    topFillLight.position.set(0, 7.6, 0);
+    const topFillLight = new THREE.PointLight(0xeef6ff, 1.25, 18);
+    topFillLight.position.set(0, 6.2, 0);
     scene.add(topFillLight);
 
     const rimCyan = new THREE.PointLight(0x38bdf8, 0.92, 34);
@@ -2488,18 +2488,18 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       builtStadium.updateVisuals(now * 0.001, clashPulse, isCritical, arenaDarkenFactor);
       const baseEnv =
         qualityPresetRef.current === "high"
-          ? 0.85
+          ? 0.54
           : qualityPresetRef.current === "low"
-          ? 0.56
-          : 0.72;
+          ? 0.36
+          : 0.44;
       scene.environmentIntensity = baseEnv * (0.25 + 0.75 * arenaDarkenFactor);
       (scene.background as THREE.Color).setHex(0x02040a).multiplyScalar(arenaDarkenFactor);
       if (scene.fog) {
         (scene.fog as THREE.FogExp2).color.setHex(0x02050c).multiplyScalar(arenaDarkenFactor);
       }
-      hemi.intensity = 0.54 * arenaDarkenFactor;
-      keyLight.intensity = 2.05 * (clashCine?.active ? Math.max(0.55, arenaDarkenFactor) : arenaDarkenFactor);
-      topFillLight.intensity = Math.min(1.25, 0.85 * topGlowBoost) * (clashCine?.active ? 1.25 : arenaDarkenFactor);
+      hemi.intensity = 0.42 * arenaDarkenFactor;
+      keyLight.intensity = 2.35 * (clashCine?.active ? Math.max(0.55, arenaDarkenFactor) : arenaDarkenFactor);
+      topFillLight.intensity = Math.min(1.65, 1.22 * topGlowBoost) * (clashCine?.active ? 1.25 : arenaDarkenFactor);
       const rimTarget =
         clashPulse > 0.05 || clashCine?.active ? BATTLE_CONFIG.flash.clashRimIntensity : 1.25;
       rimCyan.intensity = rimTarget;
