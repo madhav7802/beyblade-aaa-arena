@@ -615,12 +615,14 @@ export function buildStadiumMesh(stadium: StadiumConfig): BuiltStadium {
   group.add(arenaDust);
 
   let isLowQuality = false;
+  let allowReflector = false;
   let activeEnvBase = 1.85;
   const setQualityPreset = (preset: "low" | "medium" | "high") => {
     const lq = preset === "low";
     isLowQuality = lq;
     // Planar Reflector re-renders entire scene; restrict to High preset so Medium stays fast 60 FPS
-    reflector.visible = preset === "high";
+    allowReflector = preset === "high";
+    reflector.visible = allowReflector;
     reflectorCover.visible = !lq;
     aoMesh.visible = !lq;
     activeEnvBase = preset === "high" ? 1.25 : preset === "medium" ? 0.98 : 0.72;
@@ -652,7 +654,7 @@ export function buildStadiumMesh(stadium: StadiumConfig): BuiltStadium {
     wallTopCapMat.color.setHex(0x475569).multiplyScalar(dim);
     hazardYellowMat.color.setHex(0xca8a04).multiplyScalar(dim);
     toothMat.emissiveIntensity = 0.08 * dim;
-    reflector.visible = !isLowQuality && dim > 0.45;
+    reflector.visible = allowReflector && dim > 0.45;
     reflectorCover.visible = !isLowQuality && dim > 0.30;
     reflectorGlassMat.opacity = 0.66 * dim;
 

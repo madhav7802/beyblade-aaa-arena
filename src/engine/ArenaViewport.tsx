@@ -1112,17 +1112,19 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       const p2WasVis = p2AwakenBeast.group.visible;
       p1AwakenBeast.group.visible = true;
       p2AwakenBeast.group.visible = true;
-      renderer.compile(scene, camera);
+      await renderer.compileAsync(scene, camera);
+      if (disposed) return;
       p1AwakenBeast.group.visible = p1WasVis;
       p2AwakenBeast.group.visible = p2WasVis;
-      const [p1Url, p2Url] = await Promise.all([
-        renderBladePortrait(p1Build, renderer),
-        renderBladePortrait(p2Build, renderer),
-      ]);
-      if (!disposed) {
-        if (p1Url) p1PortraitRef.current = p1Url;
-        if (p2Url) p2PortraitRef.current = p2Url;
-      }
+      const p1Url = await renderBladePortrait(p1Build, renderer);
+      if (!disposed && p1Url) p1PortraitRef.current = p1Url;
+      await new Promise((r) => setTimeout(r, 16));
+      if (disposed) return;
+      const p2Url = await renderBladePortrait(p2Build, renderer);
+      if (!disposed && p2Url) p2PortraitRef.current = p2Url;
+      warmupFrames = 4;
+      maxFrameMs = 0;
+      stutterCount = 0;
     });
 
     const scorchSet = new Set<PoolSlot>(scorchPool);
