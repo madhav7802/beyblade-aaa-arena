@@ -73,6 +73,10 @@ interface ArenaViewportProps {
   onRematch?: () => void;
   onExitArena?: () => void;
   matchKey?: number;
+  fullScreen?: boolean;
+  initialLaunch?: LaunchParams;
+  autoStart?: boolean;
+  hideBuiltInResults?: boolean;
 }
 
 interface PoolSlot {
@@ -106,6 +110,10 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
   onRematch,
   onExitArena,
   matchKey = 0,
+  fullScreen = false,
+  initialLaunch,
+  autoStart = false,
+  hideBuiltInResults = false,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const p1TagRef = useRef<HTMLDivElement | null>(null);
@@ -280,12 +288,16 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
   const announceCutsceneRef = useRef(announceCutscene);
   announceCutsceneRef.current = announceCutscene;
 
-  const [p1Launch, setP1Launch] = useState<LaunchParams>({
-    power: 88,
-    angleDeg: 18,
-    spinDir: p1Build.spinDirection,
-    dropRadius: 3.2,
-  });
+  const [p1Launch, setP1Launch] = useState<LaunchParams>(() =>
+    initialLaunch
+      ? { ...initialLaunch, spinDir: p1Build.spinDirection }
+      : {
+          power: 88,
+          angleDeg: 18,
+          spinDir: p1Build.spinDirection,
+          dropRadius: 3.2,
+        }
+  );
 
   const [p2Launch, setP2Launch] = useState<LaunchParams>({
     power: 86,
@@ -334,9 +346,15 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     if (bannerBoxRef.current) bannerBoxRef.current.style.opacity = "0";
     if (slowMoOverlayRef.current) slowMoOverlayRef.current.style.opacity = "0";
     if (speedLinesOverlayRef.current) speedLinesOverlayRef.current.style.opacity = "0";
-    setP1Launch((prev) => ({ ...prev, spinDir: p1Build.spinDirection }));
+    setP1Launch((prev) => ({ ...(initialLaunch ?? prev), spinDir: p1Build.spinDirection }));
     setP2Launch((prev) => ({ ...prev, spinDir: p2Build.spinDirection }));
     resetSceneMatchRef.current?.();
+    if (autoStart) {
+      const t = window.setTimeout(() => {
+        startLaunchSequence(initialLaunch ? { ...initialLaunch, spinDir: p1Build.spinDirection } : undefined);
+      }, 100);
+      return () => window.clearTimeout(t);
+    }
   }, [matchKey, stadium, p1Build, p2Build]);
 
   // Auto-launch if remote opponent triggered launch in Online PvP
@@ -346,12 +364,13 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     }
   }, [remoteLaunchTrigger, p2Mode]);
 
-  const startLaunchSequence = () => {
+  const startLaunchSequence = (overrideP1Launch?: LaunchParams) => {
     if (phaseRef.current !== "prelaunch") return;
+    const launchCfg = overrideP1Launch ?? p1Launch;
     phaseRef.current = "countdown";
     setPhase("countdown");
     soundEngine.startBgm();
-    onLocalInput?.({ moveX: 0, moveZ: 0, dash: false, special: false }, p1Launch);
+    onLocalInput?.({ moveX: 0, moveZ: 0, dash: false, special: false }, launchCfg);
 
     const aiPower = 72 + aiDifficulty * 25;
     const resolvedP2Launch: LaunchParams =
@@ -368,7 +387,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       stadium,
       p1Build,
       p1Upgrades,
-      p1Launch,
+      launchCfg,
       p2Build,
       p2Upgrades,
       resolvedP2Launch
@@ -393,8 +412,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             bladeName: launchLayer.name,
             elementLabel: launchLayer.elementLabel ?? launchLayer.subtitle,
             specialName: "LET IT RIP!",
-            abilityName: `${p1Launch.power}% RIPCORD`,
-            abilityDesc: `${p1Launch.spinDir.toUpperCase()} Spin · ${p1Launch.angleDeg}° Launch Bank`,
+            abilityName: `${launchCfg.power}% RIPCORD`,
+            abilityDesc: `${launchCfg.spinDir.toUpperCase()} Spin · ${launchCfg.angleDeg}° Launch Bank`,
             image: launchLayer.cutsceneImage,
             accentColor: "#22d3ee",
             durationMs: 1150,
@@ -3917,7 +3936,13 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
   const p1Cfg = getBladeCombatConfig(p1Build.layerId);
 
   return (
-    <div className="relative w-full h-[570px] lg:h-[640px] rounded-2xl overflow-hidden border border-cyan-500/25 bg-[#03060f] shadow-[0_0_40px_rgba(0,0,0,0.7)] select-none">
+    <div
+      className={
+        fullScreen
+          ? "relative w-full h-screen overflow-hidden bg-[color:var(--sb-navy-deep)] select-none"
+          : "relative w-full h-[570px] lg:h-[640px] rounded-2xl overflow-hidden border border-cyan-500/25 bg-[color:var(--sb-navy-deep)] shadow-[0_0_40px_rgba(0,0,0,0.7)] select-none"
+      }
+    >
       {/* Three.js Canvas Mount */}
       <div ref={mountRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
 
@@ -4360,7 +4385,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           {/* Center Slanted Anime Launch Trigger Button */}
           <div className="flex flex-col items-center gap-1.5">
             <button
-              onClick={startLaunchSequence}
+              onClick={() => startLaunchSequence()}
               className="animate-pulse-glow -skew-x-10 px-8 py-3 rounded-lg bg-gradient-to-r from-cyan-400 via-sky-300 to-blue-500 hover:from-cyan-300 hover:to-blue-400 text-slate-950 font-display font-black text-lg tracking-widest uppercase transition transform hover:scale-[1.03] active:scale-[0.98] shadow-2xl border border-white/60 cursor-pointer"
             >
               <span className="inline-block skew-x-10">3 · 2 · 1 · LET IT RIP!</span>
@@ -4596,7 +4621,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       )}
 
       {/* MATCH RESULT OVERLAY (AAA Anime Broadcast Modal) */}
-      {phase === "finished" && result && (
+      {phase === "finished" && result && !hideBuiltInResults && (
         <div className="absolute inset-0 bg-slate-950/80 flex items-center justify-center p-4">
           <div className="w-full max-w-md hud-chamfer bg-slate-900/98 border-2 border-cyan-400/50 p-6 text-center shadow-[0_0_60px_rgba(34,211,238,0.24)]">
             <div className="inline-flex items-center gap-2 px-3 py-1 -skew-x-6 bg-amber-400 text-slate-950 text-[11px] font-display font-black tracking-widest uppercase mb-3">

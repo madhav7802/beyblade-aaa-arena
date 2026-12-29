@@ -2,10 +2,16 @@ import React, { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import {
   CareerOpponent,
   CareerSaveData,
-  GameMode,
+  LaunchParams,
   MatchResultSummary,
+  StadiumId,
 } from "@/types/game";
-import { computeBuildPhysics, getLayerById } from "@/data/partsCatalog";
+import {
+  CAREER_OPPONENTS,
+  computeBuildPhysics,
+  getLayerById,
+  getStadiumById,
+} from "@/data/partsCatalog";
 import {
   applyXpAndLevel,
   loadSaveData,
@@ -24,17 +30,22 @@ import {
   shouldHideMainMenu,
 } from "@/router/routes";
 import { LandingPage } from "@/components/pages/LandingPage";
-import { GarageView } from "@/components/GarageView";
+import { HubPage } from "@/components/pages/HubPage";
+import { GaragePage } from "@/components/pages/GaragePage";
+import { ArenaSelectPage } from "@/components/pages/ArenaSelectPage";
+import { LaunchPage } from "@/components/pages/LaunchPage";
+import { BattlePage } from "@/components/pages/BattlePage";
+import { ResultsPage } from "@/components/pages/ResultsPage";
 import { QuickBattleView } from "@/components/QuickBattleView";
 import { CareerModeView } from "@/components/CareerModeView";
 import { TournamentModeView } from "@/components/TournamentModeView";
 import { LocalMultiplayerView } from "@/components/LocalMultiplayerView";
 import { OnlinePvPView } from "@/components/OnlinePvPView";
 import { PracticeArenaView } from "@/components/PracticeArenaView";
-import { BladePreview3D } from "@/components/BladePreview3D";
 import { BeastCheckView } from "@/components/BeastCheckView";
 import {
   Coins,
+  Compass,
   Cpu,
   Crown,
   Flame,
@@ -42,7 +53,6 @@ import {
   Hammer,
   Home,
   Music,
-  Shield,
   Sparkles,
   Swords,
   Trophy,
@@ -60,8 +70,20 @@ export function App() {
     return <BeastCheckView />;
   }
   const [save, setSave] = useState<CareerSaveData>(() => loadSaveData());
-  const [selectedTopReady] = useState<boolean>(true);
-  const [selectedArenaReady] = useState<boolean>(false);
+  const [selectedTopReady, setSelectedTopReady] = useState<boolean>(true);
+  const [selectedArenaReady, setSelectedArenaReady] = useState<boolean>(false);
+  const [selectedStadiumId, setSelectedStadiumId] = useState<StadiumId>("cyber_caldera");
+  const [selectedOpponentId, setSelectedOpponentId] = useState<string>(CAREER_OPPONENTS[2].id);
+  const [aiDifficulty, setAiDifficulty] = useState<number>(0.88);
+  const [launchParams, setLaunchParams] = useState<LaunchParams>(() => ({
+    power: 88,
+    angleDeg: 18,
+    spinDir: loadSaveData().p1Build.spinDirection,
+    dropRadius: 3.0,
+  }));
+  const [battleMatchKey, setBattleMatchKey] = useState<number>(1);
+  const [lastBattleResult, setLastBattleResult] = useState<MatchResultSummary | null>(null);
+  const [lastRewards, setLastRewards] = useState<{ coins: number; xp: number }>({ coins: 0, xp: 0 });
   const [route, setRoute] = useState<AppRoute>(() =>
     typeof window !== "undefined"
       ? resolveGuardedRoute(pathToRoute(window.location.pathname), true, false)
@@ -78,8 +100,10 @@ export function App() {
   }, [route]);
 
   const navigate = useCallback(
-    (target: AppRoute) => {
-      const resolved = resolveGuardedRoute(target, selectedTopReady, selectedArenaReady);
+    (target: AppRoute, overrides?: { topReady?: boolean; arenaReady?: boolean }) => {
+      const topOk = overrides?.topReady ?? selectedTopReady;
+      const arenaOk = overrides?.arenaReady ?? selectedArenaReady;
+      const resolved = resolveGuardedRoute(target, topOk, arenaOk);
       if (resolved === route) return;
       const nextPath = routeToPath(resolved);
       if (typeof window !== "undefined" && window.location.pathname !== nextPath) {
@@ -166,74 +190,21 @@ export function App() {
     icon: React.ComponentType<{ className?: string }>;
   }> = [
     { id: "hub", label: "Hub", icon: Home },
+    { id: "garage", label: "Garage", icon: Wrench },
+    { id: "arena", label: "Arena", icon: Compass },
     { id: "quick", label: "Quick Battle", icon: Swords },
     { id: "career", label: "Career", icon: Crown },
     { id: "tournament", label: "Tournament", icon: Trophy },
     { id: "local_pvp", label: "Local 2P", icon: Users },
     { id: "online_pvp", label: "Online PvP", icon: Globe },
     { id: "practice", label: "Practice", icon: Cpu },
-    { id: "garage", label: "Garage", icon: Wrench },
     ...(forgeEnabled ? [{ id: "forge" as AppRoute, label: "THE FORGE", icon: Hammer }] : []),
     ...(oracleEnabled ? [{ id: "oracle" as AppRoute, label: "SPIRIT", icon: Sparkles }] : []),
   ];
 
-  const modeCards: Array<{
-    id: GameMode;
-    title: string;
-    subtitle: string;
-    desc: string;
-    accent: string;
-    icon: React.ComponentType<{ className?: string }>;
-  }> = [
-    {
-      id: "quick",
-      title: "Quick Battle",
-      subtitle: "Instant 3D Clash",
-      desc: "Pick any stadium dish, tune launch power & angle, and duel AI rivals immediately.",
-      accent: "from-cyan-500/20 to-blue-600/10 border-cyan-500/40",
-      icon: Swords,
-    },
-    {
-      id: "career",
-      title: "Career Mode",
-      subtitle: "5-Rank Pro Circuit",
-      desc: "Defeat District Rookies up to Zero Eclipse to earn Credits, XP, and unlockables.",
-      accent: "from-amber-500/20 to-orange-600/10 border-amber-500/40",
-      icon: Crown,
-    },
-    {
-      id: "tournament",
-      title: "Tournament Cup",
-      subtitle: "8-Blader Elimination",
-      desc: "Fight through Quarterfinals, Semifinals, and Grand Final for the Championship Cup.",
-      accent: "from-purple-500/20 to-fuchsia-600/10 border-purple-500/40",
-      icon: Trophy,
-    },
-    {
-      id: "local_pvp",
-      title: "Local Multiplayer",
-      subtitle: "2P Shared Keyboard",
-      desc: "Simultaneous P1 (Arrows+Z/X/C+Space+E) vs P2 (WASD+F/G/Y+T+R) head-to-head arena clash.",
-      accent: "from-rose-500/20 to-pink-600/10 border-rose-500/40",
-      icon: Users,
-    },
-    {
-      id: "online_pvp",
-      title: "Online PvP",
-      subtitle: "Room-Code Network Sync",
-      desc: "Connect over WebSocket Relay or Multi-Tab Channel with synchronized controls & launches.",
-      accent: "from-sky-500/20 to-indigo-600/10 border-sky-500/40",
-      icon: Globe,
-    },
-    {
-      id: "practice",
-      title: "Practice Arena",
-      subtitle: "Live Physics Telemetry",
-      desc: "Test MOI, friction, dash trajectories & Spirit Ultimates with live vector stats.",
-      accent: "from-emerald-500/20 to-teal-600/10 border-emerald-500/40",
-      icon: Cpu,
-    },
-  ];
+  const selectedStadium = getStadiumById(selectedStadiumId);
+  const selectedOpponent =
+    CAREER_OPPONENTS.find((o) => o.id === selectedOpponentId) ?? CAREER_OPPONENTS[2];
 
   const screen = route;
   const hideMenu = shouldHideMainMenu(route);
@@ -349,131 +320,120 @@ export function App() {
           )}
 
       {/* Main Content Stage */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-4">
+      <main className={hideMenu ? "flex-1 w-full" : "flex-1 max-w-7xl w-full mx-auto px-4 py-4"}>
         {screen === "hub" && (
-          <div className="space-y-5">
-            {/* Hero Active Blade Spotlight */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 hud-chamfer bg-gradient-to-br from-slate-900/95 via-slate-950 to-cyan-950/25 border border-cyan-500/25 p-5 shadow-2xl">
-              <div className="lg:col-span-7 flex flex-col justify-between space-y-4">
-                <div>
-                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 -skew-x-6 bg-cyan-500/15 border border-cyan-400/35 text-cyan-300 text-[10px] font-display font-bold uppercase tracking-widest mb-2.5">
-                    <Sparkles className="w-3 h-3 skew-x-6" />
-                    <span className="skew-x-6">120Hz Physics · HDR Battle Arena</span>
-                  </div>
-                  <h1 className="font-display text-4xl md:text-5xl font-black italic tracking-tight text-white uppercase leading-[1.02]">
-                    LET IT RIP IN <span className="text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-sky-300">REAL-TIME 3D</span>
-                  </h1>
-                  <p className="text-xs md:text-sm text-slate-300/90 mt-2.5 max-w-xl leading-relaxed">
-                    Customize every Energy Layer, Forge Disc, Performance Tip, and Core Upgrade to tune real angular momentum, tip grip, and Burst Integrity across 6 competitive modes.
-                  </p>
-                </div>
-
-                {/* Active Equipped Build Strip */}
-                <div className="hud-chamfer bg-slate-950/90 border border-slate-800 p-3.5 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    {p1Layer.emblemTexture && (
-                      <img
-                        src={p1Layer.emblemTexture}
-                        alt={p1Layer.name}
-                        className="w-11 h-11 rounded-lg object-cover border border-cyan-400/40"
-                      />
-                    )}
-                    <div>
-                      <div className="text-[9px] uppercase tracking-[0.18em] text-slate-400 font-semibold">
-                        Active Tournament Loadout
-                      </div>
-                      <div className="font-display text-base font-black text-white">
-                        {battleBuild.name}{" "}
-                        <span className="text-[11px] font-bold text-cyan-400 ml-1">
-                          [{p1Physics.bladeClass} · {p1Physics.totalMassGrams}g]
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-400 font-mono-tech">
-                        PWR {p1Physics.powerRank} · {p1Physics.maxRpm} RPM · {battleBuild.spinDirection.toUpperCase()}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => setScreen("garage")}
-                      className="px-3.5 py-2 -skew-x-6 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white font-display font-bold text-xs uppercase flex items-center gap-1.5 cursor-pointer transition"
-                    >
-                      <Wrench className="w-3.5 h-3.5 text-cyan-400 skew-x-6" />
-                      <span className="skew-x-6">Garage</span>
-                    </button>
-                    <button
-                      onClick={() => setScreen("quick")}
-                      className="px-5 py-2 -skew-x-6 bg-gradient-to-r from-cyan-400 to-blue-500 hover:from-cyan-300 hover:to-blue-400 text-slate-950 font-display font-black text-xs uppercase tracking-wider flex items-center gap-1.5 cursor-pointer shadow-[0_0_20px_rgba(34,211,238,0.35)] transition"
-                    >
-                      <Swords className="w-3.5 h-3.5 skew-x-6" />
-                      <span className="skew-x-6">Enter Stadium</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="lg:col-span-5">
-                <BladePreview3D build={battleBuild} heightClass="h-60 lg:h-68" />
-              </div>
-            </div>
-
-            {/* Tidy 6 Game Modes Grid */}
-            <div>
-              <div className="flex items-center justify-between mb-2.5">
-                <h2 className="font-display text-sm font-black uppercase tracking-[0.18em] text-slate-200 flex items-center gap-2">
-                  <Shield className="w-4 h-4 text-cyan-400" /> Game Modes
-                </h2>
-                <span className="text-[11px] font-mono-tech text-slate-400">
-                  BURSTS: {save.stats.burstFinishes} · RING-OUTS: {save.stats.ringOuts} · CUPS: {save.stats.tournamentTitles}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                {modeCards.map((card) => {
-                  const Icon = card.icon;
-                  return (
-                    <button
-                      key={card.id}
-                      onClick={() => setScreen(card.id)}
-                      className={`text-left hud-chamfer bg-slate-900/90 hover:bg-slate-900 border border-slate-800 hover:border-cyan-400/50 p-4 transition transform hover:-translate-y-0.5 hover:shadow-[0_0_24px_rgba(34,211,238,0.12)] cursor-pointer flex flex-col justify-between group`}
-                    >
-                      <div>
-                        <div className="flex items-center justify-between mb-2.5">
-                          <div className={`w-9 h-9 rounded-lg bg-gradient-to-br ${card.accent} border flex items-center justify-center`}>
-                            <Icon className="w-4 h-4 text-white" />
-                          </div>
-                          <span className="text-[9px] font-display font-bold uppercase tracking-widest text-slate-300 bg-slate-950 border border-slate-800 px-2 py-0.5 rounded">
-                            {card.subtitle}
-                          </span>
-                        </div>
-                        <h3 className="font-display text-lg font-black text-white uppercase tracking-wide group-hover:text-cyan-300 transition">
-                          {card.title}
-                        </h3>
-                        <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                          {card.desc}
-                        </p>
-                      </div>
-                      <div className="mt-3 text-[11px] font-display font-bold uppercase text-cyan-400 tracking-widest flex items-center gap-1">
-                        Launch Mode <span className="group-hover:translate-x-1 transition">→</span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
+          <HubPage
+            save={battleSave}
+            activeLayer={p1Layer}
+            physics={p1Physics}
+            arenaChosen={selectedArenaReady}
+            forgeEnabled={forgeEnabled}
+            oracleEnabled={oracleEnabled}
+            onNavigate={(r) => navigate(r)}
+          />
         )}
 
         {screen === "garage" && (
-          <GarageView
+          <GaragePage
             save={battleSave}
-            onUpdateSave={(next) =>
+            onUpdateSave={(next) => {
+              setSelectedTopReady(true);
               setSave({
                 ...next,
                 activeBladeConfig: buildToBladeConfig(next.p1Build, "catalog"),
-              })
+              });
+            }}
+            onSelectArena={() => {
+              setSelectedTopReady(true);
+              navigate("arena", { topReady: true });
+            }}
+            onBackHub={() => navigate("hub")}
+          />
+        )}
+
+        {screen === "arena" && (
+          <ArenaSelectPage
+            selectedStadiumId={selectedStadiumId}
+            selectedOpponentId={selectedOpponentId}
+            aiDifficulty={aiDifficulty}
+            onSelectStadium={(id) => {
+              setSelectedStadiumId(id);
+              setSelectedArenaReady(true);
+            }}
+            onSelectOpponent={(id) => setSelectedOpponentId(id)}
+            onSelectDifficulty={(d) => setAiDifficulty(d)}
+            onBackGarage={() => navigate("garage")}
+            onProceedLaunch={() => {
+              setSelectedTopReady(true);
+              setSelectedArenaReady(true);
+              navigate("launch", { topReady: true, arenaReady: true });
+            }}
+          />
+        )}
+
+        {screen === "launch" && (
+          <LaunchPage
+            build={battleBuild}
+            stats={p1Physics}
+            stadium={selectedStadium}
+            opponent={selectedOpponent}
+            launch={launchParams}
+            onChangeLaunch={(next) => setLaunchParams(next)}
+            onChangeSpin={(dir) =>
+              setSave((prev) => ({
+                ...prev,
+                p1Build: { ...prev.p1Build, spinDirection: dir },
+                activeBladeConfig: buildToBladeConfig(
+                  { ...prev.p1Build, spinDirection: dir },
+                  "catalog"
+                ),
+              }))
             }
+            onBackArena={() => navigate("arena")}
+            onStartBattle={() => {
+              setSelectedTopReady(true);
+              setSelectedArenaReady(true);
+              setBattleMatchKey((k) => k + 1);
+              navigate("battle", { topReady: true, arenaReady: true });
+            }}
+          />
+        )}
+
+        {screen === "battle" && (
+          <BattlePage
+            save={battleSave}
+            stadium={selectedStadium}
+            opponent={selectedOpponent}
+            aiDifficulty={aiDifficulty}
+            launch={launchParams}
+            matchKey={battleMatchKey}
+            onFinishMatch={(res) => {
+              const won = res.winner === "p1";
+              const coins = won ? 110 : 30;
+              const xp = won ? 85 : 25;
+              recordMatchOutcome(res, coins, xp);
+              setLastBattleResult(res);
+              setLastRewards({ coins, xp });
+              navigate("results");
+            }}
+            onExitArena={() => navigate("hub")}
+          />
+        )}
+
+        {screen === "results" && (
+          <ResultsPage
+            result={lastBattleResult}
+            playerName={battleBuild.name}
+            opponentName={selectedOpponent.bladerName}
+            stadiumName={selectedStadium.name}
+            coinsEarned={lastRewards.coins}
+            xpEarned={lastRewards.xp}
+            onRematch={() => {
+              setBattleMatchKey((k) => k + 1);
+              navigate("battle", { topReady: true, arenaReady: true });
+            }}
+            onTuneLaunch={() => navigate("launch")}
+            onReturnHub={() => navigate("hub")}
           />
         )}
 
@@ -568,37 +528,6 @@ export function App() {
         )}
 
         {screen === "practice" && <PracticeArenaView save={battleSave} />}
-
-        {(screen === "arena" || screen === "launch" || screen === "results") && (
-          <div className="hud-chamfer sb-glass border border-[color:var(--sb-border-neon)] p-8 text-center space-y-4">
-            <h2 className="sb-heading text-2xl text-white">
-              {screen === "arena"
-                ? "Stadium Arena Select"
-                : screen === "launch"
-                ? "Launch Setup"
-                : "Match Results"}
-            </h2>
-            <p className="text-xs text-slate-300 max-w-md mx-auto">
-              Choose your game mode from the Hub or head to Garage while this dedicated step page is queued next.
-            </p>
-            <div className="flex justify-center gap-3">
-              <button
-                type="button"
-                onClick={() => navigate("hub")}
-                className="sb-slant sb-heading px-5 py-2 bg-[image:var(--sb-gradient-brand)] text-slate-950 text-xs cursor-pointer"
-              >
-                <span className="inline-block">Return to Hub</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate("quick")}
-                className="sb-slant sb-heading px-5 py-2 bg-[color:var(--sb-navy)] border border-[color:var(--sb-border-neon)] text-cyan-200 text-xs cursor-pointer"
-              >
-                <span className="inline-block">Quick Battle</span>
-              </button>
-            </div>
-          </div>
-        )}
       </main>
         </>
       )}
