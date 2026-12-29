@@ -2377,10 +2377,19 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const onVisibilityChange = () => {
       if (document.hidden) clearAllHeldInputs();
     };
+    const onGlobalPointerOrTouch = (e: PointerEvent | TouchEvent) => {
+      if ("pointerType" in e) {
+        if (e.pointerType === "touch") inputLayer.setMode("touch");
+      } else {
+        inputLayer.setMode("touch");
+      }
+    };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("blur", onWindowBlur);
     document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pointerdown", onGlobalPointerOrTouch, { capture: true, passive: true });
+    window.addEventListener("touchstart", onGlobalPointerOrTouch, { capture: true, passive: true });
 
     let pointerDragging = false;
     let dragPointerId: number | null = null;
@@ -3135,6 +3144,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
 
             if (stepOut.jumpTriggered) {
               soundEngine.playJump();
+              triggerMoveTag(stepOut.jumpTriggered, "AERIAL JUMP", "#38bdf8");
             }
 
             if (stepOut.dashTriggered) {
@@ -4615,6 +4625,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onWindowBlur);
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pointerdown", onGlobalPointerOrTouch, { capture: true });
+      window.removeEventListener("touchstart", onGlobalPointerOrTouch, { capture: true });
       renderer.domElement.removeEventListener("pointerdown", onPointerDown);
       renderer.domElement.removeEventListener("wheel", onWheel);
       window.removeEventListener("pointermove", onPointerMove);
