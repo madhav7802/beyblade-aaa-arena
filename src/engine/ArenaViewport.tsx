@@ -34,8 +34,15 @@ import { buildStadiumMesh } from "@/engine/StadiumBuilder3D";
 import { createSharedVfxSystem } from "@/engine/VfxSystem3D";
 import { createBattleVFX } from "@/engine/battle-vfx.mjs";
 import { BATTLE_CONFIG } from "@/engine/battleConfig";
+import {
+  InputMode,
+  JoystickVisualState,
+  UnifiedInputState,
+  detectInitialInputMode,
+  shouldBlockPageScroll,
+} from "@/engine/inputLayer";
 import { soundEngine } from "@/audio/SoundEngine";
-import { Camera, Flame, RotateCcw, Shield, Sparkles, Trophy, Zap } from "lucide-react";
+import { Camera, Flame, Pause, Play, RotateCcw, Shield, Sparkles, Trophy, Zap } from "lucide-react";
 
 export type CameraMode = "action" | "worm" | "top" | "orbit";
 export type QualityPreset = "low" | "medium" | "high";
@@ -203,6 +210,21 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
   ]);
 
   const [phase, setPhase] = useState<"prelaunch" | "countdown" | "battling" | "finished">("prelaunch");
+  const [paused, setPaused] = useState<boolean>(false);
+  const pausedRef = useRef<boolean>(false);
+  const [inputMode, setInputMode] = useState<InputMode>(() => detectInitialInputMode());
+  const [p1SpinDir, setP1SpinDir] = useState<"cw" | "ccw">(p1Build.spinDirection);
+  const inputLayerRef = useRef<UnifiedInputState | null>(null);
+  const joyVisualRef = useRef<HTMLDivElement | null>(null);
+  const joyKnobRef = useRef<HTMLDivElement | null>(null);
+  const touchDashBtnRef = useRef<HTMLButtonElement | null>(null);
+  const touchSpBtnRef = useRef<HTMLButtonElement | null>(null);
+  const touchUltBtnRef = useRef<HTMLButtonElement | null>(null);
+  const flipSpinLastMsRef = useRef<number>(-10000);
+  const triggerFlipSpinRef = useRef<() => void>(() => {});
+  const togglePauseRef = useRef<() => void>(() => {});
+  const triggerConfirmRef = useRef<() => void>(() => {});
+  const triggerUnifiedSpecialRef = useRef<() => void>(() => {});
   const [countdownText, setCountdownText] = useState<string>("3");
   const [cameraMode, setCameraMode] = useState<CameraMode>("action");
   const [qualityPreset, setQualityPreset] = useState<QualityPreset>("medium");
@@ -354,6 +376,10 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     if (speedLinesOverlayRef.current) speedLinesOverlayRef.current.style.opacity = "0";
     setP1Launch((prev) => ({ ...(initialLaunch ?? prev), spinDir: p1Build.spinDirection }));
     setP2Launch((prev) => ({ ...prev, spinDir: p2Build.spinDirection }));
+    setP1SpinDir(p1Build.spinDirection);
+    pausedRef.current = false;
+    setPaused(false);
+    inputLayerRef.current?.clearHeld();
     resetSceneMatchRef.current?.();
     if (autoStart) {
       const t = window.setTimeout(() => {
@@ -404,6 +430,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     let idx = 0;
     setCountdownText(steps[0]);
     const timer = window.setInterval(() => {
+      if (pausedRef.current) return;
       idx += 1;
       if (idx < steps.length) {
         setCountdownText(steps[idx]);
@@ -495,6 +522,75 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     else if (kind === "dash") triggerManualDash(who);
     else triggerManualCombo(who, kind);
   };
+
+  const triggerUnifiedSpecial = () => {
+    const sim = simRef.current;
+    if (!sim || phaseRef.current !== "battling") return;
+    if (sim.p1.targetLockWindowTimer > 0) {
+      pendingActionsRef.current.p1ComboMove = "target_lock_finisher";
+    } else if (sim.p1.counterLockWindowTimer > 0 || sim.p1.freeCounterTimer > 0) {
+      pendingActionsRef.current.p1ComboMove = "counter_lock_intercept";
+    } else {
+      pendingActionsRef.current.p1ComboMove = "signature_art";
+    }
+  };
+  triggerUnifiedSpecialRef.current = triggerUnifiedSpecial;
+
+  const triggerFlipSpin = () => {
+    const sim = simRef.current;
+    if (phaseRef.current === "prelaunch") {
+      const next: "cw" | "ccw" = p1Launch.spinDir === "cw" ? "ccw" : "cw";
+      setP1Launch((l) => ({ ...l, spinDir: next }));
+      setP1SpinDir(next);
+      return;
+    }
+    if (!sim || phaseRef.current !== "battling" || pausedRef.current) return;
+    const nowMs = performance.now();
+    if (nowMs - flipSpinLastMsRef.current < 4500) return;
+    flipSpinLastMsRef.current = nowMs;
+    const nextDir: "cw" | "ccw" = sim.p1.build.spinDirection === "cw" ? "ccw" : "cw";
+    sim.p1.build = { ...sim.p1.build, spinDirection: nextDir };
+    sim.p1.railDashDir = nextDir === "cw" ? 1 : -1;
+    setP1SpinDir(nextDir);
+    soundEngine.playJump();
+  };
+  triggerFlipSpinRef.current = triggerFlipSpin;
+
+  const togglePauseMatch = () => {
+    if (phaseRef.current !== "battling" && phaseRef.current !== "countdown") return;
+    const next = !pausedRef.current;
+    pausedRef.current = next;
+    setPaused(next);
+    inputLayerRef.current?.clearHeld();
+    pendingActionsRef.current.p1Action = null;
+    pendingActionsRef.current.p1BackHeld = false;
+    pendingActionsRef.current.p1DodgeDir = null;
+    pendingActionsRef.current.p1Jump = false;
+    pendingActionsRef.current.p1ComboMove = null;
+    pendingActionsRef.current.p2Action = null;
+    pendingActionsRef.current.p2BackHeld = false;
+    pendingActionsRef.current.p2DodgeDir = null;
+    pendingActionsRef.current.p2Jump = false;
+    pendingActionsRef.current.p2ComboMove = null;
+  };
+  togglePauseRef.current = togglePauseMatch;
+
+  const triggerConfirm = () => {
+    if (phaseRef.current === "prelaunch") {
+      startLaunchSequence();
+      return;
+    }
+    const sim = simRef.current;
+    if (!sim || phaseRef.current !== "battling" || pausedRef.current) return;
+    if (sim.p1.targetLockWindowTimer > 0) {
+      pendingActionsRef.current.p1ComboMove = "target_lock_finisher";
+    } else if (sim.p1.counterLockWindowTimer > 0 || sim.p1.freeCounterTimer > 0) {
+      pendingActionsRef.current.p1ComboMove = "counter_lock_intercept";
+    } else {
+      pendingActionsRef.current.p1Action = "dash";
+    }
+  };
+  triggerConfirmRef.current = triggerConfirm;
 
   const pendingActionsRef = useRef<{
     p1Action: TopActionType | null;
@@ -2022,8 +2118,24 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       }
     };
 
-    // Unified Hybrid Controls: Triangle (Dash/Guard/Feint) + X+Arrow 360° Dodge + Classic Jump & Blade Arts
-    const keys = new Set<string>();
+    // Unified Hybrid Controls: One input layer normalizing desktop keys, mouse, and floating touch joystick + action pad
+    const inputLayer = new UnifiedInputState(
+      (mode) => setInputMode(mode),
+      (joy: JoystickVisualState) => {
+        const ring = joyVisualRef.current;
+        const knob = joyKnobRef.current;
+        if (!ring || !knob) return;
+        if (!joy.active) {
+          ring.style.opacity = "0";
+          return;
+        }
+        ring.style.opacity = "1";
+        ring.style.transform = `translate3d(${joy.originX.toFixed(1)}px, ${joy.originY.toFixed(1)}px, 0) translate(-50%, -50%)`;
+        knob.style.transform = `translate3d(${joy.knobX.toFixed(1)}px, ${joy.knobY.toFixed(1)}px, 0)`;
+      }
+    );
+    inputLayerRef.current = inputLayer;
+    const keys = inputLayer.keys;
     let lastArrowTapCode = "";
     let lastArrowTapMs = 0;
     let lastHorizTapCode = "";
@@ -2054,26 +2166,47 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (shouldBlockPageScroll(e)) {
+        e.preventDefault();
+      }
+      inputLayer.setMode("keyboard");
       keys.add(e.code);
       const allowWasd = p2ModeRef.current !== "local_p2";
 
-      if (
-        phaseRef.current === "battling" &&
-        (e.code === "Space" ||
-          e.code === "ArrowUp" ||
-          e.code === "ArrowDown" ||
-          e.code === "ArrowLeft" ||
-          e.code === "ArrowRight")
-      ) {
+      if (phaseRef.current === "prelaunch" && !e.repeat) {
+        if (e.code === "Space" || e.code === "Enter") {
+          const tag = (e.target as HTMLElement | null)?.tagName;
+          if (tag !== "BUTTON" && tag !== "INPUT") {
+            e.preventDefault();
+            triggerConfirmRef.current();
+          }
+          return;
+        }
+        if (e.code === "KeyK") {
+          e.preventDefault();
+          triggerFlipSpinRef.current();
+          return;
+        }
+      }
+
+      if (phaseRef.current === "countdown" && !e.repeat && e.code === "Escape") {
         e.preventDefault();
+        togglePauseRef.current();
+        return;
       }
 
       if (phaseRef.current === "battling" && !e.repeat) {
-        if (e.code === "Escape" && awakenSeq && awakenSeq.active && hasViewedAwakeningRef.current) {
+        if (e.code === "Escape") {
           e.preventDefault();
-          skipAwakeningRef.current?.();
+          if (awakenSeq && awakenSeq.active && hasViewedAwakeningRef.current) {
+            skipAwakeningRef.current?.();
+          } else {
+            togglePauseRef.current();
+          }
           return;
         }
+
+        if (pausedRef.current) return;
 
         const nowMs = performance.now();
         const tapAxes = getTapAxes(e.code, allowWasd);
@@ -2165,6 +2298,10 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             pendingActionsRef.current.p1Action = "guard";
             pendingActionsRef.current.p1BackHeld = false;
           }
+        } else if (e.code === "Digit4" || (allowWasd && e.code === "KeyR")) {
+          triggerUnifiedSpecialRef.current();
+        } else if (e.code === "KeyK") {
+          triggerFlipSpinRef.current();
         } else if (e.code === "KeyE") {
           pendingActionsRef.current.p1Action = "special";
         }
@@ -2220,24 +2357,64 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         if (e.code === "KeyR") pendingActionsRef.current.p2Action = "special";
       }
     };
+    const clearAllHeldInputs = () => {
+      inputLayer.clearHeld();
+      pointerDragging = false;
+      dragPointerId = null;
+      pendingActionsRef.current.p1Action = null;
+      pendingActionsRef.current.p1BackHeld = false;
+      pendingActionsRef.current.p1DodgeDir = null;
+      pendingActionsRef.current.p1Jump = false;
+      pendingActionsRef.current.p1ComboMove = null;
+      pendingActionsRef.current.p2Action = null;
+      pendingActionsRef.current.p2BackHeld = false;
+      pendingActionsRef.current.p2DodgeDir = null;
+      pendingActionsRef.current.p2Jump = false;
+      pendingActionsRef.current.p2ComboMove = null;
+    };
     const onKeyUp = (e: KeyboardEvent) => keys.delete(e.code);
-    const onWindowBlur = () => {
-      keys.clear();
+    const onWindowBlur = () => clearAllHeldInputs();
+    const onVisibilityChange = () => {
+      if (document.hidden) clearAllHeldInputs();
     };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("blur", onWindowBlur);
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     let pointerDragging = false;
+    let dragPointerId: number | null = null;
+    let dragStartX = 0;
+    let dragStartY = 0;
     let lastPointerX = 0;
     let lastPointerY = 0;
     const onPointerDown = (e: PointerEvent) => {
+      if (e.pointerType === "touch") {
+        inputLayer.setMode("touch");
+        const rect = (container ?? renderer.domElement).getBoundingClientRect();
+        const localX = e.clientX - rect.left;
+        const localY = e.clientY - rect.top;
+        // Floating left-half joystick (multi-touch independent of right-side buttons)
+        if (phaseRef.current === "battling" && !pausedRef.current && localX <= rect.width * 0.56 && inputLayer.joyPointerId === null) {
+          inputLayer.startJoystick(e.pointerId, localX, localY);
+          return;
+        }
+      }
+      if (dragPointerId !== null) return;
       pointerDragging = true;
+      dragPointerId = e.pointerId;
+      dragStartX = e.clientX;
+      dragStartY = e.clientY;
       lastPointerX = e.clientX;
       lastPointerY = e.clientY;
     };
     const onPointerMove = (e: PointerEvent) => {
-      if (!pointerDragging) return;
+      if (inputLayer.joyPointerId === e.pointerId) {
+        const rect = (container ?? renderer.domElement).getBoundingClientRect();
+        inputLayer.moveJoystick(e.pointerId, e.clientX - rect.left, e.clientY - rect.top);
+        return;
+      }
+      if (!pointerDragging || dragPointerId !== e.pointerId) return;
       orbitYawRef.current += (e.clientX - lastPointerX) * 0.008;
       orbitPitchRef.current = Math.max(
         0.22,
@@ -2246,8 +2423,19 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       lastPointerX = e.clientX;
       lastPointerY = e.clientY;
     };
-    const onPointerUp = () => {
-      pointerDragging = false;
+    const onPointerUp = (e: PointerEvent) => {
+      if (inputLayer.endJoystick(e.pointerId)) return;
+      if (dragPointerId === e.pointerId) {
+        const dist = Math.hypot(e.clientX - dragStartX, e.clientY - dragStartY);
+        if (dist < 7 && phaseRef.current === "battling" && !pausedRef.current) {
+          const simNow = simRef.current;
+          if (simNow && (simNow.p1.targetLockWindowTimer > 0 || simNow.p1.counterLockWindowTimer > 0 || clashCine?.active)) {
+            triggerConfirmRef.current();
+          }
+        }
+        pointerDragging = false;
+        dragPointerId = null;
+      }
     };
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
@@ -2260,6 +2448,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     renderer.domElement.addEventListener("wheel", onWheel, { passive: false });
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
 
     const onResize = () => {
       if (!container) return;
@@ -2313,7 +2502,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const animate = (now: number) => {
       animId = requestAnimationFrame(animate);
       const frameDeltaMs = now - lastTime;
-      const rawDt = Math.min(0.05, frameDeltaMs / 1000);
+      const rawDt = pausedRef.current ? 0 : Math.min(0.05, frameDeltaMs / 1000);
       lastTime = now;
 
       if (warmupFrames > 0) {
@@ -2710,28 +2899,25 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           sim.p2.spinAngle += p2Dir * rawDt * Math.min(24, 6 + (sim.p2.rpm / 3800) * 18);
         }
       } else if (phaseRef.current === "battling") {
-        // Build P1 keyboard input: Camera-relative normalized Arrow Keys + WASD (outside Local 2P)
+        // Build P1 unified input: Camera-relative steering from Keyboard (Arrows/WASD) + Touch Floating Joystick
         const allowWasdAlias = p2ModeRef.current !== "local_p2";
-        const moveRight = keys.has("ArrowRight") || (allowWasdAlias && keys.has("KeyD"));
-        const moveLeft = keys.has("ArrowLeft") || (allowWasdAlias && keys.has("KeyA"));
-        const moveDown = keys.has("ArrowDown") || (allowWasdAlias && keys.has("KeyS"));
-        const moveUp = keys.has("ArrowUp") || (allowWasdAlias && keys.has("KeyW"));
-        const [p1MoveX, p1MoveZ] = toCameraWorldMove(
-          (moveRight ? 1 : 0) - (moveLeft ? 1 : 0),
-          (moveDown ? 1 : 0) - (moveUp ? 1 : 0)
-        );
-        const p1ActionReq: "dash" | "guard" | "special" | null =
-          pendingActionsRef.current.p1Action === "special" || keys.has("KeyE")
-            ? "special"
-            : pendingActionsRef.current.p1Action === "guard" ||
-              pendingActionsRef.current.p1Action === "feint" ||
-              keys.has("KeyC") ||
-              keys.has("ShiftLeft") ||
-              keys.has("ShiftRight")
-            ? "guard"
-            : pendingActionsRef.current.p1Action === "dash" || keys.has("KeyZ")
-            ? "dash"
-            : null;
+        const steer = pausedRef.current ? { x: 0, y: 0 } : inputLayer.getSteerAxes(allowWasdAlias);
+        const moveDown = keys.has("ArrowDown") || (allowWasdAlias && keys.has("KeyS")) || steer.y > 0.65;
+        const [p1MoveX, p1MoveZ] = toCameraWorldMove(steer.x, steer.y);
+        const p1ActionReq: "dash" | "guard" | "special" | null = pausedRef.current
+          ? null
+          : pendingActionsRef.current.p1Action === "special" || keys.has("KeyE")
+          ? "special"
+          : pendingActionsRef.current.p1Action === "guard" ||
+            pendingActionsRef.current.p1Action === "feint" ||
+            inputLayer.touchGuardHeld ||
+            keys.has("KeyC") ||
+            keys.has("ShiftLeft") ||
+            keys.has("ShiftRight")
+          ? "guard"
+          : pendingActionsRef.current.p1Action === "dash" || keys.has("KeyZ")
+          ? "dash"
+          : null;
         const p1Input: ControlInput = {
           moveX: p1MoveX,
           moveZ: p1MoveZ,
@@ -2798,7 +2984,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         }
 
         // Fixed 1/120s physics timestep, max 5 steps per frame (VFX never mutates game state)
-        if (!sim.finished) {
+        if (!sim.finished && !pausedRef.current) {
           advanceHitStop(sim, rawDt);
           physicsAccumulator = Math.min(CLASH_CFG.step * 5, physicsAccumulator + simFrameDt);
           let stepsRun = 0;
@@ -4254,6 +4440,21 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           p1DashBtnRef.current.disabled = !canDash;
           p1DashBtnRef.current.dataset.ready = canDash ? "true" : "false";
         }
+        if (touchDashBtnRef.current) {
+          const canDash = (sim.p1.state === "idle" || sim.p1.state === "recover") && (p1Eng >= 25 || sim.p1.freeCounterTimer > 0);
+          touchDashBtnRef.current.disabled = !canDash;
+          touchDashBtnRef.current.dataset.ready = canDash ? "true" : "false";
+        }
+        if (touchSpBtnRef.current) {
+          const spReady = sim.p1.comboArtCooldown <= 0 || sim.p1.targetLockWindowTimer > 0 || sim.p1.counterLockWindowTimer > 0 || sim.p1.freeCounterTimer > 0;
+          touchSpBtnRef.current.disabled = !spReady;
+          touchSpBtnRef.current.dataset.ready = sim.p1.targetLockWindowTimer > 0 || sim.p1.counterLockWindowTimer > 0 ? "sweet" : spReady ? "true" : "false";
+        }
+        if (touchUltBtnRef.current) {
+          const ultReady = sim.p1.state === "idle" && p1Eng >= 100;
+          touchUltBtnRef.current.disabled = !ultReady;
+          touchUltBtnRef.current.dataset.ready = ultReady ? "true" : "false";
+        }
         if (p1LockBtnRef.current) {
           const isLockOpen = sim.p1.targetLockWindowTimer > 0;
           const isSweet = sim.p1.targetLockWindowTimer >= 0.28 && sim.p1.targetLockWindowTimer <= 0.68;
@@ -4413,10 +4614,12 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onWindowBlur);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       renderer.domElement.removeEventListener("pointerdown", onPointerDown);
       renderer.domElement.removeEventListener("wheel", onWheel);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
       window.removeEventListener("resize", onResize);
       p1Rig.dispose();
       p2Rig.dispose();
@@ -4477,12 +4680,29 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     <div
       className={
         fullScreen
-          ? "relative w-full h-screen overflow-hidden bg-[color:var(--sb-navy-deep)] select-none"
-          : "relative w-full h-[570px] lg:h-[640px] rounded-2xl overflow-hidden border border-cyan-500/25 bg-[color:var(--sb-navy-deep)] shadow-[0_0_40px_rgba(0,0,0,0.7)] select-none"
+          ? "sb-safe-arena relative w-full h-screen overflow-hidden bg-[color:var(--sb-navy-deep)] select-none"
+          : "sb-safe-arena relative w-full h-[570px] lg:h-[640px] rounded-2xl overflow-hidden border border-cyan-500/25 bg-[color:var(--sb-navy-deep)] shadow-[0_0_40px_rgba(0,0,0,0.7)] select-none"
       }
     >
+      {/* Mobile Portrait Landscape Suggestion Banner */}
+      <div className="sb-portrait-rotate-banner pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 z-50 px-3 py-1 rounded-full bg-slate-950/90 border border-amber-400/50 text-[10px] font-mono-tech font-bold uppercase tracking-wider text-amber-200 whitespace-nowrap">
+        Rotate phone to landscape for best battle view
+      </div>
+
+      {/* Floating Left Touch Joystick Visual (active on touch screens while steering) */}
+      <div
+        ref={joyVisualRef}
+        style={{ opacity: 0, width: "100px", height: "100px" }}
+        className="pointer-events-none absolute left-0 top-0 z-30 rounded-full border-2 border-cyan-400/65 bg-cyan-950/35 backdrop-blur-sm flex items-center justify-center transition-opacity duration-75"
+      >
+        <div
+          ref={joyKnobRef}
+          className="w-11 h-11 rounded-full bg-gradient-to-br from-cyan-300 to-sky-500 border-2 border-white/80 shadow-[0_0_16px_rgba(34,211,238,0.85)]"
+        />
+      </div>
+
       {/* Three.js Canvas Mount */}
-      <div ref={mountRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
+      <div ref={mountRef} className="w-full h-full cursor-grab active:cursor-grabbing touch-none" />
 
       {/* Screen-Projected Floating Overhead Ownership Pointers + Move-Name Tags */}
       <div
@@ -5013,9 +5233,106 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         </div>
       )}
 
-      {/* LIVE BATTLE ACTION BUTTONS */}
+      {/* LIVE BATTLE ACTION BUTTONS (Switches live between Desktop Key Hints and Mobile >=48px Touch Pad) */}
       {phase === "battling" && (
-        <div className="absolute bottom-4 left-4 right-4 flex items-center justify-between pointer-events-none">
+        <div className="absolute bottom-4 left-4 right-4 flex items-end justify-between pointer-events-none">
+          {inputMode === "touch" ? (
+            <div className="pointer-events-none flex items-end justify-between w-full gap-3">
+              {/* Subtle Left Touch Zone Hint */}
+              <div className="px-3 py-2 rounded-full bg-slate-950/75 border border-cyan-400/35 text-[10px] font-mono-tech font-bold uppercase tracking-wider text-cyan-300/85">
+                Drag Left Zone · Steer
+              </div>
+
+              {/* Right-Side Ergonomic Touch Action Buttons (>= 48x48px, simultaneous multi-touch) */}
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="pointer-events-auto grid grid-cols-3 gap-2 items-center justify-items-center"
+              >
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    inputLayerRef.current?.setMode("touch");
+                    if (inputLayerRef.current) inputLayerRef.current.touchGuardHeld = true;
+                    triggerManualGuard("p1", false);
+                  }}
+                  onPointerUp={() => {
+                    if (inputLayerRef.current) inputLayerRef.current.touchGuardHeld = false;
+                  }}
+                  onPointerCancel={() => {
+                    if (inputLayerRef.current) inputLayerRef.current.touchGuardHeld = false;
+                  }}
+                  className="min-w-[50px] min-h-[50px] px-3 rounded-2xl bg-slate-900/90 active:bg-emerald-500/40 border border-emerald-400/60 text-emerald-200 font-display font-bold text-[11px] uppercase shadow-lg touch-none"
+                >
+                  Guard
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    inputLayerRef.current?.setMode("touch");
+                    triggerManualJump("p1");
+                  }}
+                  className="min-w-[50px] min-h-[50px] px-3 rounded-2xl bg-slate-900/90 active:bg-sky-500/40 border border-sky-400/60 text-sky-200 font-display font-bold text-[11px] uppercase shadow-lg touch-none"
+                >
+                  Jump
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    inputLayerRef.current?.setMode("touch");
+                    triggerFlipSpin();
+                  }}
+                  className="min-w-[50px] min-h-[50px] px-3 rounded-2xl bg-slate-900/90 active:bg-violet-500/40 border border-violet-400/60 text-violet-200 font-display font-bold text-[11px] uppercase shadow-lg touch-none"
+                >
+                  Spin ({p1SpinDir.toUpperCase()})
+                </button>
+
+                <button
+                  ref={touchDashBtnRef}
+                  type="button"
+                  data-ready="true"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    inputLayerRef.current?.setMode("touch");
+                    triggerConfirm();
+                  }}
+                  className="min-w-[56px] min-h-[56px] px-3 rounded-2xl bg-slate-900/92 border border-slate-700 text-slate-400 font-display font-black text-xs uppercase shadow-xl touch-none data-[ready=true]:border-cyan-400 data-[ready=true]:text-cyan-200 data-[ready=true]:bg-cyan-950/75 data-[ready=true]:active:bg-cyan-500/50"
+                >
+                  Dash
+                </button>
+                <button
+                  ref={touchSpBtnRef}
+                  type="button"
+                  data-ready="true"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    inputLayerRef.current?.setMode("touch");
+                    triggerUnifiedSpecial();
+                  }}
+                  className="min-w-[54px] min-h-[54px] px-3 rounded-2xl bg-slate-900/92 border border-slate-700 text-slate-400 font-display font-black text-xs uppercase shadow-xl touch-none data-[ready=true]:border-indigo-400 data-[ready=true]:text-indigo-200 data-[ready=true]:bg-indigo-950/75 data-[ready=sweet]:border-amber-300 data-[ready=sweet]:bg-amber-400 data-[ready=sweet]:text-slate-950"
+                >
+                  SP
+                </button>
+                <button
+                  ref={touchUltBtnRef}
+                  type="button"
+                  disabled
+                  data-ready="false"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    inputLayerRef.current?.setMode("touch");
+                    triggerManualSpecial("p1");
+                  }}
+                  className="min-w-[56px] min-h-[56px] px-3 rounded-2xl bg-slate-900/92 border border-slate-700 text-slate-500 font-display font-black text-xs uppercase shadow-xl touch-none data-[ready=true]:bg-gradient-to-br data-[ready=true]:from-amber-400 data-[ready=true]:to-orange-500 data-[ready=true]:text-slate-950 data-[ready=true]:border-amber-200"
+                >
+                  ULT
+                </button>
+              </div>
+            </div>
+          ) : (
+          <>
           <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
             <button
               onClick={triggerManualDodge}
@@ -5074,6 +5391,13 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               className="px-3.5 py-2 rounded-xl font-display font-bold text-xs tracking-wider uppercase flex items-center gap-1.5 transition bg-slate-900/90 border border-slate-700 text-slate-500 cursor-not-allowed data-[ready=true]:bg-gradient-to-r data-[ready=true]:from-amber-400 data-[ready=true]:to-orange-500 data-[ready=true]:text-slate-950 data-[ready=true]:border-amber-300 data-[ready=true]:shadow-[0_0_25px_rgba(251,191,36,0.7)] data-[ready=true]:cursor-pointer"
             >
               <Flame className="w-3.5 h-3.5" /> {p1Layer.specialName} [E]
+            </button>
+            <button
+              onClick={triggerFlipSpin}
+              title="Flip Spin Direction CW/CCW [K]"
+              className="px-2.5 py-2 rounded-xl bg-slate-900/90 hover:bg-violet-500/25 border border-violet-400/45 text-violet-200 font-display font-bold text-xs tracking-wider uppercase transition cursor-pointer"
+            >
+              SPIN:{p1SpinDir.toUpperCase()} [K]
             </button>
           </div>
 
@@ -5162,12 +5486,72 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                   </button>
                 </>
               )}
+              <button
+                onClick={togglePauseMatch}
+                className="px-3 py-2 rounded-xl bg-slate-950/90 hover:bg-amber-500/20 border border-amber-400/45 text-amber-200 font-display font-bold text-xs uppercase flex items-center gap-1 cursor-pointer"
+              >
+                <Pause className="w-3.5 h-3.5" /> Pause [Esc]
+              </button>
               {onExitArena && (
                 <button
                   onClick={onExitArena}
                   className="px-3 py-2 rounded-xl bg-slate-950/85 hover:bg-slate-800 border border-slate-700 text-xs text-slate-300 cursor-pointer"
                 >
                   End Match
+                </button>
+              )}
+            </div>
+          </div>
+          </>
+          )}
+        </div>
+      )}
+
+      {/* Floating Pause Toggle for Touch Mode (always >=48px, never overlaps action buttons) */}
+      {(phase === "battling" || phase === "countdown") && inputMode === "touch" && (
+        <button
+          type="button"
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            togglePauseMatch();
+          }}
+          className="min-w-[48px] min-h-[48px] px-3 absolute top-16 right-4 z-30 rounded-xl bg-slate-950/90 border border-amber-400/50 text-amber-200 font-display font-bold text-xs uppercase flex items-center justify-center gap-1 shadow-lg touch-none"
+        >
+          <Pause className="w-4 h-4" />
+        </button>
+      )}
+
+      {/* PAUSED OVERLAY (Esc / Pause button) */}
+      {paused && (phase === "battling" || phase === "countdown") && (
+        <div className="absolute inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm hud-chamfer bg-slate-900/95 border border-cyan-400/50 p-6 text-center shadow-[0_0_50px_rgba(34,211,238,0.28)] space-y-4">
+            <div className="sb-heading text-2xl font-black italic uppercase tracking-widest text-white">
+              Match Paused
+            </div>
+            <div className="text-xs font-mono-tech text-slate-400">
+              {inputMode === "touch"
+                ? "Steer: Left Thumb · Actions: Right Pad"
+                : "Arrows/WASD Steer · Z Dash · Q Counter · K Spin · E Ult · Esc Resume"}
+            </div>
+            <div className="flex flex-col gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={togglePauseMatch}
+                className="min-h-[48px] w-full px-4 py-2.5 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-black text-sm uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Play className="w-4 h-4" /> Resume {inputMode === "keyboard" ? "[Esc]" : ""}
+              </button>
+              {onExitArena && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    pausedRef.current = false;
+                    setPaused(false);
+                    onExitArena();
+                  }}
+                  className="min-h-[48px] w-full px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-display font-bold text-xs uppercase tracking-wider cursor-pointer"
+                >
+                  Exit Match
                 </button>
               )}
             </div>

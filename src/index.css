@@ -15,6 +15,26 @@
     font-family: var(--sb-font-sans);
     background-color: var(--sb-navy-deep);
     color: #f1f5f9;
+    overscroll-behavior: none;
+  }
+}
+
+.sb-safe-arena {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  touch-action: none;
+  overscroll-behavior: none;
+}
+
+.sb-portrait-rotate-banner {
+  display: none;
+}
+
+@media (orientation: portrait) and (max-width: 767px) and (pointer: coarse) {
+  .sb-portrait-rotate-banner {
+    display: flex;
   }
 }
 

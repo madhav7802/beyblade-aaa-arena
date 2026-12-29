@@ -1,5 +1,6 @@
-import React from "react";
+import React, { useEffect } from "react";
 import { ArrowLeft, Compass, Flame, Gauge, Zap } from "lucide-react";
+import { shouldBlockPageScroll } from "@/engine/inputLayer";
 import {
   BladeBuild,
   CareerOpponent,
@@ -33,6 +34,23 @@ export const LaunchPage: React.FC<LaunchPageProps> = ({
   onBackArena,
   onStartBattle,
 }) => {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (shouldBlockPageScroll(e)) {
+        e.preventDefault();
+      }
+      if ((e.code === "Space" || e.code === "Enter") && !e.repeat) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag !== "BUTTON" && tag !== "A" && tag !== "SELECT") {
+          e.preventDefault();
+          onStartBattle();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onStartBattle]);
+
   return (
     <div className="min-h-screen w-full bg-[color:var(--sb-navy-deep)] bg-cyber-grid text-slate-100 flex flex-col justify-between p-4 sm:p-8 relative overflow-hidden">
       <div
@@ -180,7 +198,7 @@ export const LaunchPage: React.FC<LaunchPageProps> = ({
       </main>
 
       <footer className="relative z-10 max-w-5xl w-full mx-auto text-center text-[11px] font-mono-tech text-slate-500">
-        CONTROLS: ARROWS MOVE · X+ARROWS 360° DODGE · Z DASH · C GUARD · SPACE JUMP · 1/2/3/Q ARTS · E ULTIMATE
+        SPACE / CLICK LAUNCH · ARROWS/WASD MOVE · X+MOVE DODGE · Z DASH · C GUARD · SPACE JUMP · Q/4/R ARTS · K SPIN · E ULT · ESC PAUSE
       </footer>
     </div>
   );
