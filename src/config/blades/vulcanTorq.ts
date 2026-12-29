@@ -5,7 +5,7 @@ export const VULCAN_TORQ_CONFIG: BladeCombatConfig = {
   id: "vulcan_torq",
   specialType: "molten_eruption",
   presentation: {
-    model: "/assets/models/blade-raijin-fang.glb",
+    model: "/assets/models/blade-vulcan-torq.glb",
     energyVfx: "molten forge sparks, shockwaves",
     energyPreset: "molten_forge_sparks",
     movement: "heavy anvil surge, wall brace",

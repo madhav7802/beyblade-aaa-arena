@@ -64,7 +64,7 @@ const LAYER_GLB_URLS: Record<string, string> = {
   chronos_valkyrie: "/assets/models/blade-chronos-prism.glb",
   raijin_fang: "/assets/models/blade-raijin-fang.glb",
   eclipse_scythe: "/assets/models/blade-eclipse-scythe.glb",
-  vulcan_torq: "/assets/models/blade-raijin-fang.glb",
+  vulcan_torq: "/assets/models/blade-vulcan-torq.glb",
 };
 
 const FULL_BODY_GLB_IDS = new Set<string>([
@@ -441,15 +441,12 @@ export function createBlade3DRig(
   const primaryCol = new THREE.Color(colorOverrides?.primary ?? layer.primaryColor);
   const secondaryCol = new THREE.Color(colorOverrides?.secondary ?? layer.secondaryColor);
   const emissiveCol = new THREE.Color(colorOverrides?.emissive ?? layer.emissiveColor);
-  const isDistinctVulcanTint = build.layerId === "vulcan_torq";
   const hasCustomPrimary =
-    isDistinctVulcanTint ||
-    (Boolean(colorOverrides?.primary) &&
-      colorOverrides?.primary?.toLowerCase() !== layer.primaryColor.toLowerCase());
+    Boolean(colorOverrides?.primary) &&
+    colorOverrides?.primary?.toLowerCase() !== layer.primaryColor.toLowerCase();
   const hasCustomSecondary =
-    isDistinctVulcanTint ||
-    (Boolean(colorOverrides?.secondary) &&
-      colorOverrides?.secondary?.toLowerCase() !== layer.secondaryColor.toLowerCase());
+    Boolean(colorOverrides?.secondary) &&
+    colorOverrides?.secondary?.toLowerCase() !== layer.secondaryColor.toLowerCase();
 
   const brushedTex = getBrushedMetalTexture();
   const radialRoughTex = getRadialRoughnessTexture();
