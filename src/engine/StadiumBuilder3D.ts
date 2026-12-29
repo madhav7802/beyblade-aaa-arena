@@ -1,7 +1,39 @@
 import * as THREE from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { Reflector } from "three/examples/jsm/objects/Reflector.js";
 import { StadiumConfig } from "@/types/game";
 import { getDishHeight, getStadiumPillars, isAngleInPocket } from "@/engine/BattlePhysics";
+
+const stadiumGltfLoader = new GLTFLoader();
+const stadiumGlbCache = new Map<string, Promise<THREE.Group | null>>();
+
+function loadStadiumAssetGlb(url: string): Promise<THREE.Group | null> {
+  if (!stadiumGlbCache.has(url)) {
+    stadiumGlbCache.set(
+      url,
+      stadiumGltfLoader
+        .loadAsync(url)
+        .then((gltf) => {
+          gltf.scene.traverse((obj) => {
+            if ((obj as THREE.Mesh).isMesh) {
+              const m = obj as THREE.Mesh;
+              m.castShadow = false;
+              m.receiveShadow = true;
+              const mats = Array.isArray(m.material) ? m.material : [m.material];
+              mats.forEach((mat) => {
+                if (mat && "envMapIntensity" in mat) {
+                  (mat as THREE.MeshStandardMaterial).envMapIntensity = 0.28;
+                }
+              });
+            }
+          });
+          return gltf.scene;
+        })
+        .catch(() => null)
+    );
+  }
+  return stadiumGlbCache.get(url)!;
+}
 import {
   getBrushedMetalTexture,
   getCarbonHexRoughnessTexture,
@@ -445,12 +477,13 @@ export function buildStadiumMesh(stadium: StadiumConfig): BuiltStadium {
   }
   group.add(rivetInstanced);
 
-  // 8 Heavy Industrial Hydraulic Clamp Brackets around outer bolted rim
+  // 8 Heavy Industrial Hydraulic Clamp Brackets around outer bolted rim (Blender GLB upgrade + instant primitive fallback)
   const clampPistonMat = new THREE.MeshStandardMaterial({
     color: 0xd97706,
     metalness: 0.78,
     roughness: 0.28,
   });
+  const clampGroups: THREE.Group[] = [];
   for (let c = 0; c < 8; c++) {
     const a = (c / 8) * Math.PI * 2 + Math.PI / 8;
     const clampGroup = new THREE.Group();
@@ -467,6 +500,7 @@ export function buildStadiumMesh(stadium: StadiumConfig): BuiltStadium {
     piston.rotation.z = 0.28;
     piston.position.set(-0.18, 0.15, 0);
     clampGroup.add(piston);
+    clampGroups.push(clampGroup);
     group.add(clampGroup);
   }
 
@@ -604,6 +638,7 @@ export function buildStadiumMesh(stadium: StadiumConfig): BuiltStadium {
 
   // 4 Overhead Spotlights (vertical soft downward light shafts — NO wide green/teal cross beams!) & Red Alert Beacons
   const beamTex = getVolumetricBeamTexture();
+  const spotHousingGroups: Array<{ group: THREE.Group; fallbackMeshes: THREE.Object3D[]; angle: number }> = [];
   for (let p = 0; p < 4; p++) {
     const a = (p / 4) * Math.PI * 2 + Math.PI / 4;
     const spotR = stadium.dishRadius * 0.54;
@@ -621,6 +656,7 @@ export function buildStadiumMesh(stadium: StadiumConfig): BuiltStadium {
     const floodLens = new THREE.Mesh(new THREE.CylinderGeometry(0.23, 0.23, 0.04, 12), floodFaceMat);
     floodLens.position.y = -0.15;
     spotGroup.add(floodLens);
+    spotHousingGroups.push({ group: spotGroup, fallbackMeshes: [lampHousing, floodLens], angle: a });
 
     // Soft downward industrial spotlight shaft focusing overhead floodlights onto the tops
     const beamMat = new THREE.MeshBasicMaterial({
@@ -742,12 +778,60 @@ export function buildStadiumMesh(stadium: StadiumConfig): BuiltStadium {
     arenaDustMat.opacity = isLowQuality ? 0 : (0.22 + clashPulse * 0.16) * dim;
   };
 
+  let isDisposed = false;
+
+  void loadStadiumAssetGlb("/assets/models/arena-clamp-pylon.glb").then((template) => {
+    if (!template || isDisposed) return;
+    clampGroups.forEach((cg) => {
+      cg.children.forEach((ch) => {
+        ch.visible = false;
+      });
+      const inst = template.clone(true);
+      inst.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const m = obj as THREE.Mesh;
+          m.userData.sharedAssetGeo = true;
+          m.material = Array.isArray(m.material)
+            ? m.material.map((mat) => mat.clone())
+            : m.material.clone();
+        }
+      });
+      inst.scale.setScalar(1.06);
+      cg.add(inst);
+    });
+  });
+
+  void loadStadiumAssetGlb("/assets/models/arena-floodlight-pod.glb").then((template) => {
+    if (!template || isDisposed) return;
+    spotHousingGroups.forEach(({ group: sg, fallbackMeshes, angle }) => {
+      fallbackMeshes.forEach((fb) => {
+        fb.visible = false;
+      });
+      const inst = template.clone(true);
+      inst.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const m = obj as THREE.Mesh;
+          m.userData.sharedAssetGeo = true;
+          m.material = Array.isArray(m.material)
+            ? m.material.map((mat) => mat.clone())
+            : m.material.clone();
+        }
+      });
+      inst.rotation.y = -angle;
+      inst.scale.setScalar(1.12);
+      sg.add(inst);
+    });
+  });
+
   const dispose = () => {
+    isDisposed = true;
     reflector.dispose();
     group.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const m = obj as THREE.Mesh;
-        m.geometry?.dispose();
+        if (!m.userData.sharedAssetGeo) {
+          m.geometry?.dispose();
+        }
         const mats = Array.isArray(m.material) ? m.material : [m.material];
         mats.forEach((mat) => mat?.dispose());
       }
