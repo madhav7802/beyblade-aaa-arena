@@ -81,14 +81,13 @@ export function createBattleVFX(scene) {
     }
   }
 
-  // Gold burst rings + pooled spinning-top scatter shards
+  // Gold burst rings + pooled spinning-top scatter shards (keeps top visible so real Layer/Disc/Tip parts fly apart!)
   function burst(top) {
     top.getWorldPosition(tmpCenter);
     for (let i = 0; i < 4; i++) {
       ring(tmpCenter, i % 2 === 0 ? 0xfacc15 : 0xfbbf24, 2.6 + i * 1.4, i * 0.09);
     }
-    if (!hiddenTops.includes(top)) hiddenTops.push(top);
-    top.visible = false;
+    top.visible = true;
 
     let spawned = 0;
     for (let i = 0; i < partPool.length && spawned < 18; i++) {

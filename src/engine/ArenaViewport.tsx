@@ -1550,6 +1550,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     let slowMoTimer = 0;
     let cutsceneSlowMoTimer = 0;
     let finishSlowMoTimer = 0;
+    let finishBannerTimer = 0;
+    let p1BurstT = 0;
+    let p2BurstT = 0;
     let fovKickTimer = 0;
     let heavyZoomTimer = 0;
     let heavyZoomTarget: { x: number; y: number; z: number } | null = null;
@@ -1740,6 +1743,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       slowMoTimer = 0;
       cutsceneSlowMoTimer = 0;
       finishSlowMoTimer = 0;
+      finishBannerTimer = 0;
+      p1BurstT = 0;
+      p2BurstT = 0;
       fovKickTimer = 0;
       heavyZoomTimer = 0;
       heavyZoomTarget = null;
@@ -2665,12 +2671,13 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       if (cutsceneSlowMoTimer > 0) cutsceneSlowMoTimer = Math.max(0, cutsceneSlowMoTimer - rawDt);
       if (slowMoTimer > 0) slowMoTimer = Math.max(0, slowMoTimer - rawDt);
       if (finishSlowMoTimer > 0) finishSlowMoTimer = Math.max(0, finishSlowMoTimer - rawDt);
+      if (finishBannerTimer > 0) finishBannerTimer = Math.max(0, finishBannerTimer - rawDt);
 
       const targetScale =
         awakenTimeScaleOverride !== null
           ? awakenTimeScaleOverride
           : finishSlowMoTimer > 0 && sim.result?.finishType === "BURST_FINISH"
-          ? 0.30
+          ? BATTLE_CONFIG.burstFinish.slowMoTimeScale
           : cutsceneSlowMoTimer > 0
           ? 0.06
           : finishSlowMoTimer > 0
@@ -2911,12 +2918,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               }
               if (c.isBurst) {
                 soundEngine.playBurst();
-                shakeIntensity = reducedFlashRef.current ? 0.06 : 0.24;
-                slowMoTimer = 0.6;
-                if (sim.p1.bursted && p1Rig.spinner.visible) vfx.burst(p1Rig.spinner);
-                if (sim.p2.bursted && p2Rig.spinner.visible) vfx.burst(p2Rig.spinner);
-                triggerScreenFlash("rgba(250, 204, 21, 0.24)");
-                showSlowMoBadge("CRITICAL BURST IMPACT", 600);
+                shakeIntensity = reducedFlashRef.current ? 0.05 : 0.20;
+                slowMoTimer = 0;
+                triggerScreenFlash("rgba(250, 204, 21, 0.20)");
                 const wId = sim.p2.bursted ? "p1" : "p2";
                 const wLyr = getLayerById(wId === "p1" ? p1Build.layerId : p2Build.layerId);
                 announceCutsceneRef.current({
@@ -3106,7 +3110,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           }
         }
 
-        // Dramatic slow-mo knockout (0.3x for 0.6s on Burst) & frozen RPMs once a winner is decided
+        // Dramatic 0.6s slow-mo orbit + real 3-part burst scatter & red slanted banner with finish name + score
         if (sim.finished && sim.result && !pendingResultTriggered) {
           pendingResultTriggered = true;
           sim.p1.rpm = sim.result.p1RpmRemaining;
@@ -3114,18 +3118,24 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           const isSpinFinish = sim.result.finishType === "SPIN_FINISH";
           const isBurstFinish = sim.result.finishType === "BURST_FINISH";
           if (isBurstFinish) {
-            if (sim.p1.bursted && p1Rig.spinner.visible) vfx.burst(p1Rig.spinner);
-            if (sim.p2.bursted && p2Rig.spinner.visible) vfx.burst(p2Rig.spinner);
+            if (sim.p1.bursted) vfx.burst(p1Rig.spinner);
+            if (sim.p2.bursted) vfx.burst(p2Rig.spinner);
           }
           finishSlowMoTimer = isBurstFinish
-            ? 0.6
+            ? BATTLE_CONFIG.burstFinish.slowMoSec
+            : isSpinFinish
+            ? 0.55
+            : 0.60;
+          finishBannerTimer = isBurstFinish
+            ? BATTLE_CONFIG.burstFinish.bannerHoldSec
             : isSpinFinish
             ? BATTLE_CONFIG.spinFinish.resultsDelayMs / 1000
-            : 0.92;
+            : 1.15;
           const winOwner = sim.result.winner === "p2" ? "p2" : "p1";
           const winLayer = getLayerById(winOwner === "p1" ? p1Build.layerId : p2Build.layerId);
           const winName = winOwner === "p1" ? p1NameRef.current : p2NameRef.current;
-          const scoreSummary = `${sim.result.p1RpmRemaining} - ${sim.result.p2RpmRemaining} RPM · ${sim.result.clashCount} CLASHES · ${sim.result.maxImpactForce} N`;
+          const scorePoints = isBurstFinish ? "2 - 0 PTS" : "1 - 0 PTS";
+          const scoreSummary = `${scorePoints} · ${sim.result.p1RpmRemaining} - ${sim.result.p2RpmRemaining} RPM · ${sim.result.clashCount} CLASHES · ${sim.result.maxImpactForce} N`;
           if (isSpinFinish) {
             setFinishBanner({
               finishTitle: "SPIN FINISH!",
@@ -3227,7 +3237,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           }
         }
 
-        if (sim.finished && sim.result && pendingResultTriggered && finishSlowMoTimer <= 0.05 && phaseRef.current === "battling") {
+        if (sim.finished && sim.result && pendingResultTriggered && finishBannerTimer <= 0.05 && phaseRef.current === "battling") {
           phaseRef.current = "finished";
           setFinishBanner(null);
           showSlowMoBadge(null);
@@ -3248,7 +3258,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       ) => {
         rig.root.position.set(state.x, state.y, state.z);
         rig.root.rotation.set(state.tiltX, 0, state.tiltZ);
-        rig.spinner.rotation.y = state.spinAngle;
+        if (!state.bursted) {
+          rig.spinner.rotation.y = state.spinAngle;
+        }
 
         const isSpecialState =
           (state.activeAction === "special" || state.activeAction === "signature_art") &&
@@ -3421,17 +3433,40 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           );
         }
 
-        // Burst explosion piece separation (runs cleanly during finish slow-mo!)
+        // Burst explosion 3-part separation (Layer, Weight Disc, Driver Tip fly apart during 0.6s slow-mo)
         if (state.bursted) {
-          rig.layerGroup.position.y = Math.min(2.6, rig.layerGroup.position.y + simFrameDt * 5.2);
-          rig.layerGroup.position.x += simFrameDt * (isP1 ? -2.8 : 2.8);
-          rig.layerGroup.rotation.z += simFrameDt * 8.5;
-          rig.discGroup.position.x -= simFrameDt * 1.6;
-          rig.discGroup.position.y = Math.min(1.2, rig.discGroup.position.y + simFrameDt * 2.4);
+          const btStep = rawDt * (finishSlowMoTimer > 0 ? 0.65 : 1.1);
+          const bt = isP1 ? (p1BurstT = Math.min(1.6, p1BurstT + btStep)) : (p2BurstT = Math.min(1.6, p2BurstT + btStep));
+          const dirSign = isP1 ? -1 : 1;
+          rig.layerGroup.position.set(
+            dirSign * 2.5 * bt,
+            Math.max(0.06, 3.8 * bt - 2.6 * bt * bt),
+            1.4 * bt
+          );
+          rig.layerGroup.rotation.set(bt * 5.2, bt * 3.2, dirSign * bt * 6.8);
+
+          rig.discGroup.position.set(
+            -dirSign * 2.3 * bt,
+            Math.max(0.02, 2.2 * bt - 2.5 * bt * bt),
+            -1.6 * bt
+          );
+          rig.discGroup.rotation.set(-bt * 3.8, 0, -dirSign * bt * 4.5);
+
+          rig.tipGroup.position.set(
+            dirSign * 0.9 * bt,
+            Math.max(0.0, 2.6 * bt - 2.9 * bt * bt),
+            -2.4 * bt
+          );
+          rig.tipGroup.rotation.set(bt * 6.4, 0, bt * 4.0);
         } else {
+          if (isP1) p1BurstT = 0;
+          else p2BurstT = 0;
           rig.layerGroup.position.set(0, 0, 0);
           rig.layerGroup.rotation.set(0, 0, 0);
           rig.discGroup.position.set(0, 0, 0);
+          rig.discGroup.rotation.set(0, 0, 0);
+          rig.tipGroup.position.set(0, 0, 0);
+          rig.tipGroup.rotation.set(0, 0, 0);
         }
 
         // Update 3D Tapered Energy Ribbon + Razor-Thin White Tip Speed Streak (length strictly tied to speed)
@@ -3719,18 +3754,21 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         lookTarget.set(midX, Math.max(0.32, midY + 0.30), midZ);
       };
 
-      if (finishSlowMoTimer > 0 && sim.result) {
+      if ((finishSlowMoTimer > 0 || finishBannerTimer > 0) && sim.result) {
         if (sim.result.finishType === "BURST_FINISH") {
-          // Orbit camera smoothly around both tops for 0.6s Burst slow-mo before Results
-          const orbitAng = orbitYawRef.current + (0.6 - finishSlowMoTimer) * 2.4;
-          const orbitDist = Math.max(minSafe + 1.2, sepBlades * 1.1 + 3.2);
+          // Orbit closely around the exploding LOSER during 0.6s slow-mo as Layer, Disc, and Tip fly apart
+          const loser = sim.p1.bursted ? sim.p1 : sim.p2.bursted ? sim.p2 : sim.result.winner === "p1" ? sim.p2 : sim.p1;
+          const elapsedBurst = Math.max(0, BATTLE_CONFIG.burstFinish.bannerHoldSec - finishBannerTimer);
+          const orbitAng = orbitYawRef.current + elapsedBurst * BATTLE_CONFIG.burstFinish.orbitSpeedRad;
+          const orbitDist = Math.max(minSafe + 0.55, BATTLE_CONFIG.burstFinish.orbitDistMin);
+          const loserGroundY = getDishHeight(loser.x, loser.z, stadium);
           camPosTarget.set(
-            midX + Math.sin(orbitAng) * orbitDist,
-            Math.max(midY + 2.1, 2.35),
-            midZ + Math.cos(orbitAng) * orbitDist
+            loser.x + Math.sin(orbitAng) * orbitDist,
+            Math.max(loser.y + 1.55, loserGroundY + 1.65),
+            loser.z + Math.cos(orbitAng) * orbitDist
           );
-          lookTarget.set(midX, Math.max(0.32, midY + 0.30), midZ);
-          desiredTilt = -0.05;
+          lookTarget.set(loser.x, Math.max(loserGroundY + 0.36, loser.y + 0.38), loser.z);
+          desiredTilt = -0.055;
           targetFov = 48;
         } else {
           setTwoTopFinishCamera();
@@ -4498,19 +4536,19 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           `}</style>
           <div
             style={{ animation: "sbSpinSlideIn 440ms cubic-bezier(0.16, 1, 0.3, 1) forwards" }}
-            className={`w-[92%] max-w-2xl px-10 py-5 border-y-2 shadow-[0_0_55px_rgba(244,63,94,0.45)] backdrop-blur-md text-center ${
+            className={`w-[92%] max-w-2xl px-10 py-5 border-y-2 backdrop-blur-md text-center ${
               finishBanner.variant === "spin"
-                ? "bg-slate-950/92 border-emerald-400"
-                : "bg-gradient-to-r from-red-950/95 via-rose-900/92 to-slate-950/95 border-rose-500"
+                ? "bg-slate-950/92 border-emerald-400 shadow-[0_0_55px_rgba(52,211,153,0.45)]"
+                : "bg-gradient-to-r from-red-950/96 via-red-700/92 to-red-950/96 border-red-400 shadow-[0_0_55px_rgba(239,68,68,0.62)]"
             }`}
           >
             <div className="text-[11px] font-mono-tech font-bold uppercase tracking-[0.35em] text-amber-300">
               {finishBanner.subtitle}
             </div>
-            <div className="sb-heading text-4xl md:text-5xl font-black italic uppercase tracking-wider text-white drop-shadow-[0_3px_18px_rgba(244,63,94,0.85)]">
+            <div className="sb-heading text-4xl md:text-5xl font-black italic uppercase tracking-wider text-white drop-shadow-[0_3px_18px_rgba(239,68,68,0.88)]">
               {finishBanner.finishTitle}
             </div>
-            <div className="mt-1 text-xs font-display font-bold uppercase tracking-widest text-cyan-200">
+            <div className="mt-1 text-xs font-display font-bold uppercase tracking-widest text-amber-100">
               {finishBanner.winnerName} WINS · {finishBanner.scoreLine}
             </div>
           </div>

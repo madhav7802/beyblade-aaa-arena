@@ -85,6 +85,13 @@ export const BATTLE_CONFIG = {
     bannerSlideMs: 1000,
     resultsDelayMs: 1350,
   },
+  burstFinish: {
+    slowMoSec: 0.60,
+    slowMoTimeScale: 0.28,
+    bannerHoldSec: 1.45,
+    orbitSpeedRad: 2.65,
+    orbitDistMin: 3.9,
+  },
   flash: {
     exposure: 0.78,
     bloomStrengthBase: 0.055,
