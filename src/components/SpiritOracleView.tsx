@@ -87,11 +87,13 @@ function synthesizeOracleConfig(params: {
   instinct: InstinctChoice;
   element: ElementChoice;
   driver: DriverChoice;
+  overrideName?: string;
+  overrideRingId?: string;
 }): BladeConfig {
   const elSpec = ELEMENT_MAP[params.element];
   const combinedConcept = `${params.prompt} ${elSpec.keywords}`.trim();
-  const resolved = resolveClosestBeast(combinedConcept, elSpec.defaultLayer);
-  const layer = getLayerById(resolved.layerId);
+  const resolved = resolveClosestBeast(combinedConcept, params.overrideRingId || elSpec.defaultLayer);
+  const layer = getLayerById(params.overrideRingId || resolved.layerId);
 
   const diskMap: Record<InstinctChoice, string> = {
     attack: "aero_blitz",
@@ -121,14 +123,26 @@ function synthesizeOracleConfig(params: {
   );
 
   const trimmedName = params.prompt.trim();
+  const finalName =
+    trimmedName.length >= 2
+      ? trimmedName.slice(0, 28)
+      : params.overrideName && params.overrideName.trim().length >= 2
+      ? params.overrideName.trim().slice(0, 28)
+      : `${layer.name} Spirit`;
   return createBladeConfig({
     id: `oracle_${layer.id}_${Date.now()}`,
-    name: trimmedName.length >= 2 ? trimmedName.slice(0, 28) : `${layer.name} Spirit`,
+    name: finalName,
     source: "oracle",
     ring: layer.id,
     disk: diskMap[params.instinct] || elSpec.disk,
     tip: tipMap[params.driver] || elSpec.tip,
-    colours: resolved.colours,
+    colours: params.overrideRingId
+      ? {
+          primary: layer.primaryColor,
+          secondary: layer.secondaryColor,
+          emissive: layer.emissiveColor,
+        }
+      : resolved.colours,
     stats: biasStats,
     beastConcept: combinedConcept,
     spinDirection: layer.id === "eclipse_scythe" ? "ccw" : "cw",
@@ -147,7 +161,8 @@ export const SpiritOracleView: React.FC<SpiritOracleViewProps> = ({
   const [loading, setLoading] = useState<boolean>(false);
   const [oracleResult, setOracleResult] = useState<{
     config: BladeConfig;
-    via: "server" | "fallback";
+    via: "omniroute" | "server" | "fallback";
+    lore?: string;
   } | null>(null);
 
   const beastMountRef = useRef<HTMLDivElement | null>(null);
@@ -247,7 +262,7 @@ export const SpiritOracleView: React.FC<SpiritOracleViewProps> = ({
     setLoading(true);
 
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 1400);
+    const timeoutId = window.setTimeout(() => controller.abort(), 2400);
 
     try {
       const resp = await fetch("/api/oracle", {
@@ -258,12 +273,30 @@ export const SpiritOracleView: React.FC<SpiritOracleViewProps> = ({
       });
       window.clearTimeout(timeoutId);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const data = (await resp.json()) as { concept?: string; ok?: boolean };
+      const data = (await resp.json()) as {
+        concept?: string;
+        ok?: boolean;
+        source?: string;
+        suggestedName?: string;
+        suggestedRingId?: string;
+        lore?: string;
+      };
       if (!data.ok) throw new Error("Server fallback");
 
-      const cfg = synthesizeOracleConfig({ prompt, instinct, element, driver });
+      const cfg = synthesizeOracleConfig({
+        prompt,
+        instinct,
+        element,
+        driver,
+        overrideName: data.suggestedName,
+        overrideRingId: data.suggestedRingId,
+      });
       onSaveBladeConfig(cfg);
-      setOracleResult({ config: cfg, via: "server" });
+      setOracleResult({
+        config: cfg,
+        via: data.source === "omniroute" ? "omniroute" : "server",
+        lore: data.lore,
+      });
     } catch {
       window.clearTimeout(timeoutId);
       // Deterministic client fallback on server timeout or offline build
@@ -277,7 +310,7 @@ export const SpiritOracleView: React.FC<SpiritOracleViewProps> = ({
 
   // Result replaces the answered form cleanly so no long questionnaire stays above the beast
   if (oracleResult) {
-    const { config, via } = oracleResult;
+    const { config, via, lore } = oracleResult;
     const layer = getLayerById(config.ring);
     const disc = getDiscById(config.disk);
     const tip = getTipById(config.tip);
@@ -291,11 +324,16 @@ export const SpiritOracleView: React.FC<SpiritOracleViewProps> = ({
             <div>
               <div className="text-[10px] font-mono-tech uppercase tracking-widest text-purple-300">
                 SPIRIT ORACLE RESONANCE ·{" "}
-                {via === "server" ? "SERVER VALIDATED" : "LOCAL FALLBACK ACTIVE"}
+                {via === "omniroute"
+                  ? "OMNIROUTE AI RESONANCE"
+                  : via === "server"
+                  ? "SERVER VALIDATED"
+                  : "LOCAL FALLBACK ACTIVE"}
               </div>
               <h2 className="font-display text-2xl font-black italic uppercase tracking-wider text-white">
                 {config.name} — {config.beast.displayName}
               </h2>
+              {lore && <p className="text-xs text-purple-200/85 mt-0.5">{lore}</p>}
             </div>
           </div>
 

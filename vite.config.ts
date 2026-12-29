@@ -1,9 +1,24 @@
 import path from "path";
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
-function spiritOracleApiPlugin(): Plugin {
+const ALLOWED_RINGS = new Set([
+  "inferno_drake",
+  "aegis_leviathan",
+  "vortex_garuda",
+  "chronos_valkyrie",
+  "raijin_fang",
+  "eclipse_scythe",
+  "vulcan_torq",
+]);
+
+function spiritOracleApiPlugin(serverEnv: Record<string, string>): Plugin {
+  const baseUrl = (serverEnv.OMNIROUTE_BASE_URL || "http://127.0.0.1:20128/v1").replace(/\/$/, "");
+  const apiKey = serverEnv.OMNIROUTE_API_KEY || "";
+  const enabled = Boolean(apiKey) || serverEnv.OMNIROUTE_ENABLED === "true";
+  const model = serverEnv.OMNIROUTE_MODEL || "auto";
+
   return {
     name: "spirit-oracle-api",
     configureServer(server) {
@@ -14,14 +29,90 @@ function spiritOracleApiPlugin(): Plugin {
           raw += chunk;
           if (raw.length > 8192) raw = raw.slice(0, 8192);
         });
-        req.on("end", () => {
+        req.on("end", async () => {
+          res.setHeader("Content-Type", "application/json");
           try {
             const parsed = JSON.parse(raw || "{}");
             const promptText = String(parsed.prompt || "").slice(0, 200);
             const instinct = String(parsed.instinct || "attack");
             const element = String(parsed.element || "");
+            const driver = String(parsed.driver || "hybrid");
             const combined = `${promptText} ${element}`.trim();
-            res.setHeader("Content-Type", "application/json");
+
+            if (enabled) {
+              try {
+                const headers: Record<string, string> = {
+                  "Content-Type": "application/json",
+                };
+                if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+                const aiResp = await fetch(`${baseUrl}/chat/completions`, {
+                  method: "POST",
+                  headers,
+                  body: JSON.stringify({
+                    model,
+                    temperature: 0.7,
+                    max_tokens: 180,
+                    messages: [
+                      {
+                        role: "system",
+                        content:
+                          "You are the Spirit Blade Oracle. Reply strictly with valid JSON: {\"name\":\"<=26 chars\",\"ringId\":\"one of: inferno_drake|aegis_leviathan|vortex_garuda|chronos_valkyrie|raijin_fang|eclipse_scythe|vulcan_torq\",\"lore\":\"one vivid sentence <=120 chars\"}.",
+                      },
+                      {
+                        role: "user",
+                        content: `Concept: "${combined || element}". Instinct: ${instinct}. Element: ${element}. Driver: ${driver}.`,
+                      },
+                    ],
+                  }),
+                  signal: AbortSignal.timeout(1800),
+                });
+
+                if (aiResp.ok) {
+                  const aiJson = (await aiResp.json()) as {
+                    choices?: Array<{ message?: { content?: string } }>;
+                  };
+                  const content = aiJson.choices?.[0]?.message?.content || "";
+                  const jsonMatch = content.match(/\{[\s\S]*\}/);
+                  if (jsonMatch) {
+                    const suggestion = JSON.parse(jsonMatch[0]) as {
+                      name?: unknown;
+                      ringId?: unknown;
+                      lore?: unknown;
+                    };
+                    const suggestedRingId =
+                      typeof suggestion.ringId === "string" && ALLOWED_RINGS.has(suggestion.ringId)
+                        ? suggestion.ringId
+                        : undefined;
+                    const suggestedName =
+                      typeof suggestion.name === "string" && suggestion.name.trim().length >= 2
+                        ? suggestion.name.trim().slice(0, 28)
+                        : undefined;
+                    const lore =
+                      typeof suggestion.lore === "string" && suggestion.lore.trim().length > 0
+                        ? suggestion.lore.trim().slice(0, 140)
+                        : undefined;
+
+                    res.end(
+                      JSON.stringify({
+                        ok: true,
+                        source: "omniroute",
+                        concept: combined,
+                        instinct,
+                        suggestedName,
+                        suggestedRingId,
+                        lore,
+                        timestamp: Date.now(),
+                      })
+                    );
+                    return;
+                  }
+                }
+              } catch {
+                // Fall back to deterministic server response if OmniRoute is unreachable or timed out
+              }
+            }
+
             res.end(
               JSON.stringify({
                 ok: true,
@@ -41,16 +132,19 @@ function spiritOracleApiPlugin(): Plugin {
   };
 }
 
-export default defineConfig({
-  plugins: [react(), tailwindcss(), spiritOracleApiPlugin()],
-  resolve: {
-    alias: {
-      "@": path.resolve(__dirname, "./src"),
+export default defineConfig(({ mode }) => {
+  const serverEnv = loadEnv(mode, process.cwd(), "");
+  return {
+    plugins: [react(), tailwindcss(), spiritOracleApiPlugin(serverEnv)],
+    resolve: {
+      alias: {
+        "@": path.resolve(__dirname, "./src"),
+      },
     },
-  },
-  server: {
-    port: 5175,
-    strictPort: true,
-    host: true,
-  },
+    server: {
+      port: 5175,
+      strictPort: true,
+      host: true,
+    },
+  };
 });
