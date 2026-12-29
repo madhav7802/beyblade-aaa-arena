@@ -76,6 +76,10 @@ export const BATTLE_CONFIG = {
     moveListDefaultOpen: false,
     bannerDurationMs: 1200,
   },
+  moveTags: {
+    durationSec: 0.80,
+    criticalDurationSec: 0.80,
+  },
   spinFinish: {
     spinOutRpmThreshold: 0,
     bannerSlideMs: 1000,

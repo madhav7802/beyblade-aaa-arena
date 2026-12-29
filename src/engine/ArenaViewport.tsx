@@ -120,6 +120,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
   const p2TagRef = useRef<HTMLDivElement | null>(null);
   const p1MoveTagRef = useRef<HTMLSpanElement | null>(null);
   const p2MoveTagRef = useRef<HTMLSpanElement | null>(null);
+  const critTagRef = useRef<HTMLDivElement | null>(null);
   const flashOverlayRef = useRef<HTMLDivElement | null>(null);
   const speedLinesOverlayRef = useRef<HTMLDivElement | null>(null);
   const slowMoOverlayRef = useRef<HTMLDivElement | null>(null);
@@ -924,9 +925,38 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const p2BaseTrailColor = new THREE.Color(p2TrailHex);
     const railBlueTrailColor = new THREE.Color(0x38bdf8);
     let p1LastMoveLabel = "";
+    let p1LastMoveColor = p1TrailHex;
+    let p1LastMoveStart = 0;
     let p1LastMoveUntil = 0;
     let p2LastMoveLabel = "";
+    let p2LastMoveColor = p2TrailHex;
+    let p2LastMoveStart = 0;
     let p2LastMoveUntil = 0;
+    const critTagState = {
+      text: "",
+      color: "#facc15",
+      x: 0,
+      y: 1.2,
+      z: 0,
+      start: 0,
+      until: 0,
+    };
+    const triggerMoveTag = (owner: "p1" | "p2", label: string, colorHex: string) => {
+      const sim = simRef.current;
+      const nowElapsed = sim ? sim.elapsed : 0;
+      const cleanHex = colorHex.startsWith("#") ? colorHex : `#${colorHex}`;
+      if (owner === "p1") {
+        p1LastMoveLabel = label.toUpperCase();
+        p1LastMoveColor = cleanHex;
+        p1LastMoveStart = nowElapsed;
+        p1LastMoveUntil = nowElapsed + BATTLE_CONFIG.moveTags.durationSec;
+      } else {
+        p2LastMoveLabel = label.toUpperCase();
+        p2LastMoveColor = cleanHex;
+        p2LastMoveStart = nowElapsed;
+        p2LastMoveUntil = nowElapsed + BATTLE_CONFIG.moveTags.durationSec;
+      }
+    };
 
     // Preload Cutscene Artworks off-screen so Special triggers have zero decode hitch
     const p1CfgInit = getBladeCombatConfig(p1Build.layerId);
@@ -1729,9 +1759,15 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       awakenStrikeOrb.visible = false;
       setFinishBanner(null);
       p1LastMoveLabel = "";
+      p1LastMoveColor = p1TrailHex;
+      p1LastMoveStart = 0;
       p1LastMoveUntil = 0;
       p2LastMoveLabel = "";
+      p2LastMoveColor = p2TrailHex;
+      p2LastMoveStart = 0;
       p2LastMoveUntil = 0;
+      critTagState.until = 0;
+      critTagState.text = "";
       fpsFrames = 0;
       fpsAccum = 0;
       maxFrameMs = 0;
@@ -2827,6 +2863,15 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                   sSlot.baseOpacity = 0.72;
                 }
               }
+              if (c.isHeavyHit || c.isStrongClash || c.isDashClash || c.isBurst) {
+                critTagState.text = c.isBurst ? "CRITICAL BURST!" : "CRITICAL!";
+                critTagState.color = c.isBurst ? "#facc15" : c.isStrongClash ? "#fb923c" : "#fde047";
+                critTagState.x = c.x;
+                critTagState.y = Math.max(sim.p1.y, sim.p2.y) + 1.15;
+                critTagState.z = c.z;
+                critTagState.start = sim.elapsed;
+                critTagState.until = sim.elapsed + BATTLE_CONFIG.moveTags.criticalDurationSec;
+              }
               if (
                 c.isStrongClash &&
                 !c.isBurst &&
@@ -2885,10 +2930,17 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
 
             if (stepOut.dashTriggered) {
               const dActor = stepOut.dashTriggered === "p1" ? sim.p1 : sim.p2;
+              const dLayer = getLayerById(dActor.build.layerId);
               const dTheme = getBladeVfxTheme(dActor.build.layerId);
+              const dColor = dActor.actionVariant !== "forward" ? "#38bdf8" : dActor.build.customColours?.emissive ?? dLayer.emissiveColor;
               const dLen = Math.hypot(dActor.vx, dActor.vz) || 1;
               sharedVfx.emitDash(dActor.x, dActor.y, dActor.z, dActor.vx / dLen, dActor.vz / dLen, dTheme.emissiveHex);
               emitBladeSignatureVfx(dActor);
+              triggerMoveTag(
+                stepOut.dashTriggered,
+                dActor.actionVariant !== "forward" ? "RAIL DASH" : "BLITZ DASH",
+                dColor
+              );
               soundEngine.playDash();
               triggerSpeedLines(stepOut.jumpTriggered ? 440 : 360);
             }
@@ -2911,14 +2963,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             stepOut.dodgeEvents.forEach((de) => {
               const deActor = de.owner === "p1" ? sim.p1 : sim.p2;
               const deCfg = getBladeCombatConfig(deActor.build.layerId);
-              const dodgeLabel = `${deCfg.presentation.dodgeTrail} Dodge`.toUpperCase();
-              if (de.owner === "p1") {
-                p1LastMoveLabel = dodgeLabel;
-                p1LastMoveUntil = sim.elapsed + 1.1;
-              } else {
-                p2LastMoveLabel = dodgeLabel;
-                p2LastMoveUntil = sim.elapsed + 1.1;
-              }
+              const dodgeLabel = `${deCfg.presentation.dodgeTrail} Dodge`;
+              triggerMoveTag(de.owner, dodgeLabel, de.colorHex);
               emitBladeDodgeTrail(deActor, de.x, de.y, de.z, de.colorHex);
               soundEngine.playDash();
               triggerSpeedLines(240);
@@ -2991,17 +3037,11 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             if (stepOut.comboTriggered) {
               const ct = stepOut.comboTriggered;
               const actor = ct.owner === "p1" ? sim.p1 : sim.p2;
-              if (ct.owner === "p1") {
-                p1LastMoveLabel = ct.moveName.toUpperCase();
-                p1LastMoveUntil = sim.elapsed + 1.3;
-              } else {
-                p2LastMoveLabel = ct.moveName.toUpperCase();
-                p2LastMoveUntil = sim.elapsed + 1.3;
-              }
+              const bladeTint = actor.build.customColours?.emissive ?? ct.colorHex;
+              triggerMoveTag(ct.owner, ct.moveName, bladeTint);
               const actorLayer = getLayerById(actor.build.layerId);
               const actorOwnerName = ct.owner === "p1" ? p1NameRef.current : p2NameRef.current;
               const bladeTitle = actor.build.name || actorLayer.name;
-              const bladeTint = actor.build.customColours?.emissive ?? ct.colorHex;
               const hexNum = parseInt(bladeTint.replace("#", ""), 16) || 0x38bdf8;
               sharedVfx.emitSpecialMove(actor.x, actor.y, actor.z, ct.kind, hexNum);
               if (ct.kind === "special" || ct.kind === "signature_art" || ct.kind === "zigzag_blitz") {
@@ -4063,15 +4103,59 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       };
       projectTag(p1TagRef.current, sim.p1, 1.85);
       projectTag(p2TagRef.current, sim.p2, 0.98);
-      if (p1MoveTagRef.current) {
-        const activeP1Tag = sim.elapsed < p1LastMoveUntil ? p1LastMoveLabel : "";
-        p1MoveTagRef.current.style.display = activeP1Tag ? "inline-block" : "none";
-        if (activeP1Tag) p1MoveTagRef.current.textContent = activeP1Tag;
-      }
-      if (p2MoveTagRef.current) {
-        const activeP2Tag = sim.elapsed < p2LastMoveUntil ? p2LastMoveLabel : "";
-        p2MoveTagRef.current.style.display = activeP2Tag ? "inline-block" : "none";
-        if (activeP2Tag) p2MoveTagRef.current.textContent = activeP2Tag;
+      const syncMoveTag = (
+        el: HTMLSpanElement | null,
+        label: string,
+        colorHex: string,
+        start: number,
+        until: number
+      ) => {
+        if (!el) return;
+        if (!label || sim.elapsed >= until) {
+          el.style.display = "none";
+          return;
+        }
+        const remain = until - sim.elapsed;
+        const fadeOut = remain < 0.18 ? Math.max(0, remain / 0.18) : 1;
+        const age = Math.max(0, sim.elapsed - start);
+        const popScale = age < 0.10 ? 0.92 + (1 - age / 0.10) * 0.16 : 1.0;
+        el.style.display = "inline-block";
+        el.style.opacity = fadeOut.toFixed(2);
+        el.style.borderColor = colorHex;
+        el.style.color = colorHex;
+        el.style.boxShadow = `0 0 10px ${colorHex}55`;
+        el.style.transform = `scale(${popScale.toFixed(2)})`;
+        if (el.textContent !== label) el.textContent = label;
+      };
+      syncMoveTag(p1MoveTagRef.current, p1LastMoveLabel, p1LastMoveColor, p1LastMoveStart, p1LastMoveUntil);
+      syncMoveTag(p2MoveTagRef.current, p2LastMoveLabel, p2LastMoveColor, p2LastMoveStart, p2LastMoveUntil);
+
+      if (critTagRef.current) {
+        if (!critTagState.text || sim.elapsed >= critTagState.until) {
+          critTagRef.current.style.opacity = "0";
+        } else {
+          const age = Math.max(0, sim.elapsed - critTagState.start);
+          const dur = Math.max(0.1, critTagState.until - critTagState.start);
+          const tNorm = Math.min(1, age / dur);
+          projVec.set(critTagState.x, critTagState.y + tNorm * 0.42, critTagState.z);
+          projVec.project(camera);
+          if (projVec.z > 1) {
+            critTagRef.current.style.opacity = "0";
+          } else {
+            const xPx = (projVec.x * 0.5 + 0.5) * vpW;
+            const yPx = (-projVec.y * 0.5 + 0.5) * vpH;
+            const fade = critTagState.until - sim.elapsed < 0.2 ? Math.max(0, (critTagState.until - sim.elapsed) / 0.2) : 1;
+            const popScale = age < 0.12 ? 1.24 - (age / 0.12) * 0.24 : 1.0;
+            critTagRef.current.style.opacity = fade.toFixed(2);
+            critTagRef.current.style.borderColor = critTagState.color;
+            critTagRef.current.style.color = critTagState.color;
+            critTagRef.current.style.boxShadow = `0 0 14px ${critTagState.color}88`;
+            critTagRef.current.style.transform = `translate3d(${xPx.toFixed(1)}px, ${yPx.toFixed(1)}px, 0) translate(-50%, -100%) skewX(-12deg) scale(${popScale.toFixed(2)})`;
+            if (critTagRef.current.textContent !== critTagState.text) {
+              critTagRef.current.textContent = critTagState.text;
+            }
+          }
+        }
       }
 
       // Update HUD directly via DOM refs at 20Hz (ZERO React re-renders during live battle!)
@@ -4355,7 +4439,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         <span
           ref={p1MoveTagRef}
           style={{ display: "none" }}
-          className="mt-0.5 px-1.5 py-0.2 rounded bg-slate-950/90 border border-cyan-300/60 text-cyan-200 font-mono-tech font-bold text-[9px] uppercase tracking-wider whitespace-nowrap"
+          className="mt-0.5 px-2 py-0.5 rounded bg-slate-950/92 border font-mono-tech font-extrabold text-[10px] uppercase tracking-wider whitespace-nowrap transition-none"
         />
         <div className="w-0 h-0 border-l-[5px] border-r-[5px] border-t-[6px] border-l-transparent border-r-transparent border-t-cyan-400" />
       </div>
@@ -4371,10 +4455,17 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         <span
           ref={p2MoveTagRef}
           style={{ display: "none" }}
-          className="mt-0.5 px-1.5 py-0.2 rounded bg-slate-950/90 border border-rose-400/60 text-rose-200 font-mono-tech font-bold text-[9px] uppercase tracking-wider whitespace-nowrap"
+          className="mt-0.5 px-2 py-0.5 rounded bg-slate-950/92 border font-mono-tech font-extrabold text-[10px] uppercase tracking-wider whitespace-nowrap transition-none"
         />
         <div className="w-0 h-0 border-l-[5px] border-r-[5px] border-t-[6px] border-l-transparent border-r-transparent border-t-rose-500" />
       </div>
+
+      {/* Strong-Hit CRITICAL Floating Callout */}
+      <div
+        ref={critTagRef}
+        style={{ opacity: 0 }}
+        className="pointer-events-none absolute left-0 top-0 z-20 will-change-transform -skew-x-12 px-2.5 py-0.5 bg-slate-950/95 border-2 font-display font-black italic text-xs uppercase tracking-widest whitespace-nowrap"
+      />
 
       {/* Red Diagonal Finish Banner (Burst Finish / Ring Out / Spin Finish + Score) */}
       {finishBanner && (
