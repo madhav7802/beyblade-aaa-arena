@@ -2003,21 +2003,17 @@ export function createBlade3DRig(
           vec2 p = (vUv - 0.5) * 2.0;
           float r = length(p);
           float ang = atan(p.y, p.x);
-          float ringOuter = exp(-pow((r - 0.86) / 0.018, 2.0));
-          float ringInner = exp(-pow((r - 0.70) / 0.014, 2.0)) * 0.65;
-          float segMask = 0.55 + 0.45 * smoothstep(-0.2, 0.2, sin(ang * (uIsPlayer > 0.5 ? 4.0 : 3.0) + uTime * 2.5));
-          float tick = uIsPlayer > 0.5
-            ? exp(-pow((r - 0.94) / 0.025, 2.0)) * pow(max(0.0, cos(ang * 4.0)), 14.0) * 0.75
-            : 0.0;
-          float softFloor = exp(-pow((r - 0.78) / 0.16, 2.0)) * 0.12;
-          float alpha = (ringOuter * segMask + ringInner + tick + softFloor) * smoothstep(1.0, 0.94, r) * 0.58;
-          gl_FragColor = vec4(uColor, clamp(alpha, 0.0, 0.62));
+          float ringMain = exp(-pow((r - 0.68) / 0.13, 2.0)) * 0.44;
+          float softCore = exp(-pow((r - 0.42) / 0.24, 2.0)) * 0.13;
+          float shimmer = 0.88 + 0.12 * sin(ang * 2.0 + uTime * 2.4);
+          float alpha = (ringMain * shimmer + softCore) * smoothstep(1.0, 0.88, r);
+          gl_FragColor = vec4(uColor, clamp(alpha, 0.0, 0.42));
         }
       `,
     });
-    const haloPlane = new THREE.Mesh(new THREE.PlaneGeometry(2.46, 2.46), ownerHaloMat);
+    const haloPlane = new THREE.Mesh(new THREE.PlaneGeometry(2.38, 2.38), ownerHaloMat);
     haloPlane.rotation.x = -Math.PI / 2;
-    haloPlane.position.y = 0.032;
+    haloPlane.position.y = 0.022;
     ownerHalo.add(haloPlane);
     root.add(ownerHalo);
   }

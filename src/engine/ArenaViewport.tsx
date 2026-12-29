@@ -852,28 +852,59 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     awakenStrikeOrb.visible = false;
     scene.add(awakenStrikeOrb);
 
-    // Volumetric 3D Tapered Ribbon Energy Trails (Zero-allocation vertex buffer updates)
+    // Volumetric 3D Tapered Ribbon Energy Trails (Zero-allocation vertex buffer updates + silky feathered edges)
     const TRAIL_SEGMENTS = 26;
-    const createRibbonTrail = (hex: string) => {
+    const createRibbonTrail = (hex: string, initialOpacity = 0.24) => {
       const geo = new THREE.BufferGeometry();
       const positions = new Float32Array(TRAIL_SEGMENTS * 2 * 3);
+      const uvs = new Float32Array(TRAIL_SEGMENTS * 2 * 2);
       const indices: number[] = [];
-      for (let i = 0; i < TRAIL_SEGMENTS - 1; i++) {
-        const a = i * 2;
-        const b = a + 1;
-        const c = a + 2;
-        const d = a + 3;
-        indices.push(a, b, c, b, d, c);
+      for (let i = 0; i < TRAIL_SEGMENTS; i++) {
+        const u = i / (TRAIL_SEGMENTS - 1);
+        const uvIdx = i * 4;
+        uvs[uvIdx] = u;
+        uvs[uvIdx + 1] = 0;
+        uvs[uvIdx + 2] = u;
+        uvs[uvIdx + 3] = 1;
+        if (i < TRAIL_SEGMENTS - 1) {
+          const a = i * 2;
+          const b = a + 1;
+          const c = a + 2;
+          const d = a + 3;
+          indices.push(a, b, c, b, d, c);
+        }
       }
       geo.setIndex(indices);
       geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-      const mat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(hex),
+      geo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+      const mat = new THREE.ShaderMaterial({
+        uniforms: {
+          uColor: { value: new THREE.Color(hex) },
+          uOpacity: { value: initialOpacity },
+        },
         transparent: true,
-        opacity: 0.34,
         side: THREE.DoubleSide,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uColor;
+          uniform float uOpacity;
+          varying vec2 vUv;
+          void main() {
+            float crossFade = smoothstep(0.0, 0.42, vUv.y) * smoothstep(1.0, 0.58, vUv.y);
+            float tailFade = pow(clamp(1.0 - vUv.x, 0.0, 1.0), 1.55);
+            float headSoft = smoothstep(0.0, 0.08, vUv.x);
+            float a = crossFade * tailFade * headSoft * uOpacity;
+            gl_FragColor = vec4(uColor, a);
+          }
+        `,
       });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.frustumCulled = false;
@@ -885,12 +916,10 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const p2Layer = getLayerById(p2Build.layerId);
     const p1TrailHex = p1Build.customColours?.emissive ?? p1Layer.emissiveColor;
     const p2TrailHex = p2Build.customColours?.emissive ?? p2Layer.emissiveColor;
-    const p1TrailMesh = createRibbonTrail(p1TrailHex);
-    const p2TrailMesh = createRibbonTrail(p2TrailHex);
-    const p1TipTrailMesh = createRibbonTrail("#7dd3fc");
-    const p2TipTrailMesh = createRibbonTrail("#fb923c");
-    (p1TipTrailMesh.material as THREE.MeshBasicMaterial).opacity = 0.82;
-    (p2TipTrailMesh.material as THREE.MeshBasicMaterial).opacity = 0.82;
+    const p1TrailMesh = createRibbonTrail(p1TrailHex, 0.22);
+    const p2TrailMesh = createRibbonTrail(p2TrailHex, 0.22);
+    const p1TipTrailMesh = createRibbonTrail("#ffffff", 0.90);
+    const p2TipTrailMesh = createRibbonTrail("#ffffff", 0.90);
     const p1BaseTrailColor = new THREE.Color(p1TrailHex);
     const p2BaseTrailColor = new THREE.Color(p2TrailHex);
     const railBlueTrailColor = new THREE.Color(0x38bdf8);
@@ -939,6 +968,19 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const domeGeo = new THREE.SphereGeometry(0.55, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.65);
     const boltGeo = new THREE.BoxGeometry(0.06, 0.06, 1.35);
     const turnLineGeo = new THREE.BoxGeometry(0.032, 0.024, 1.05);
+    const ghostTopGeo = new THREE.LatheGeometry(
+      [
+        new THREE.Vector2(0.0, 0.0),
+        new THREE.Vector2(0.11, 0.06),
+        new THREE.Vector2(0.36, 0.13),
+        new THREE.Vector2(0.46, 0.22),
+        new THREE.Vector2(0.76, 0.27),
+        new THREE.Vector2(0.78, 0.34),
+        new THREE.Vector2(0.50, 0.39),
+        new THREE.Vector2(0.0, 0.41),
+      ],
+      16
+    );
 
     const vfxGroup = new THREE.Group();
     scene.add(vfxGroup);
@@ -1035,6 +1077,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const afterimagePool: PoolSlot[] = [];
     const turnLinePool: PoolSlot[] = [];
     const dashRingPool: PoolSlot[] = [];
+    const dashGhostPool: PoolSlot[] = [];
 
     const makeSlot = (geo: THREE.BufferGeometry, additive: boolean, doubleSide = false): PoolSlot => {
       const mat = new THREE.MeshBasicMaterial({
@@ -1062,6 +1105,55 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       };
     };
 
+    const makeGhostSlot = (geo: THREE.BufferGeometry): PoolSlot => {
+      const mat = new THREE.ShaderMaterial({
+        uniforms: {
+          uColor: { value: new THREE.Color(0x38bdf8) },
+          uOpacity: { value: 0.24 },
+        },
+        transparent: true,
+        side: THREE.FrontSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        vertexShader: `
+          varying vec3 vViewN;
+          varying vec3 vViewDir;
+          void main() {
+            vec4 mv = modelViewMatrix * vec4(position, 1.0);
+            vViewN = normalize(normalMatrix * normal);
+            vViewDir = normalize(-mv.xyz);
+            gl_Position = projectionMatrix * mv;
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uColor;
+          uniform float uOpacity;
+          varying vec3 vViewN;
+          varying vec3 vViewDir;
+          void main() {
+            float fresnel = pow(clamp(1.0 - abs(dot(normalize(vViewN), normalize(vViewDir))), 0.0, 1.0), 1.65);
+            float alpha = (0.14 + 0.86 * fresnel) * uOpacity;
+            gl_FragColor = vec4(mix(uColor, vec3(1.0), fresnel * 0.45), alpha);
+          }
+        `,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.visible = true;
+      mesh.position.set(0, -50, 0);
+      vfxGroup.add(mesh);
+      return {
+        mesh,
+        active: false,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        life: 0,
+        maxLife: 0.24,
+        growRate: 0,
+        baseOpacity: 0.24,
+      };
+    };
+
     for (let i = 0; i < 84; i++) sparkPool.push(makeSlot(sparkGeo, true));
     for (let i = 0; i < 20; i++) chipPool.push(makeSlot(inkGeo, false));
     for (let i = 0; i < 18; i++) dustPool.push(makeSlot(dustGeo, false));
@@ -1074,6 +1166,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     for (let i = 0; i < 6; i++) afterimagePool.push(makeSlot(domeGeo, true, true));
     for (let i = 0; i < 18; i++) turnLinePool.push(makeSlot(turnLineGeo, true));
     for (let i = 0; i < 10; i++) dashRingPool.push(makeSlot(ringGeo, true, true));
+    for (let i = 0; i < 10; i++) dashGhostPool.push(makeGhostSlot(ghostTopGeo));
 
     // Pre-compile ALL WebGL shaders cleanly BEFORE battle (including hidden Awakening Beast, Summon Circle, Dash Cone & Bloom/Afterimage passes!)
     summonCircle.group.visible = true;
@@ -1131,6 +1224,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const debrisSet = new Set<PoolSlot>(debrisPool);
     const sparkSet = new Set<PoolSlot>(sparkPool);
     const turnLineSet = new Set<PoolSlot>(turnLinePool);
+    const ghostSet = new Set<PoolSlot>(dashGhostPool);
     const allPools = [
       ...sparkPool,
       ...chipPool,
@@ -1144,6 +1238,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       ...afterimagePool,
       ...turnLinePool,
       ...dashRingPool,
+      ...dashGhostPool,
     ];
     allPools.forEach((slot) => {
       slot.mesh.visible = false;
@@ -1181,7 +1276,12 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       slot.mesh.position.set(x, y, z);
       slot.mesh.rotation.set(opts.rx ?? 0, opts.ry ?? 0, opts.rz ?? 0);
       slot.mesh.scale.setScalar(opts.scale ?? 1.0);
-      (slot.mesh.material as THREE.MeshBasicMaterial).color.setHex(colorHex);
+      if (slot.mesh.material instanceof THREE.ShaderMaterial) {
+        slot.mesh.material.uniforms["uColor"].value.setHex(colorHex);
+        slot.mesh.material.uniforms["uOpacity"].value = opts.opacity ?? 0.24;
+      } else {
+        (slot.mesh.material as THREE.MeshBasicMaterial).color.setHex(colorHex);
+      }
       slot.vx = opts.vx ?? 0;
       slot.vy = opts.vy ?? 0;
       slot.vz = opts.vz ?? 0;
@@ -1306,11 +1406,14 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const emitBladeDodgeTrail = (actor: ArenaSimulation["p1"], x: number, y: number, z: number, colorHex: string) => {
       const preset = getBladeCombatConfig(actor.build.layerId).presentation.dodgeTrailPreset;
       const baseColorNum = parseInt(colorHex.replace("#", ""), 16) || 0x38bdf8;
-      spawnPoolParticle(afterimagePool, x, y + 0.16, z, baseColorNum, {
-        scale: 1.35,
-        maxLife: 0.28,
-        growRate: 1.6,
-        opacity: 0.58,
+      spawnPoolParticle(dashGhostPool, x, y + 0.02, z, baseColorNum, {
+        rx: actor.tiltX,
+        ry: actor.spinAngle,
+        rz: actor.tiltZ,
+        scale: 1.0,
+        maxLife: BATTLE_CONFIG.trails.ghostLifeSec,
+        growRate: 0.28,
+        opacity: BATTLE_CONFIG.trails.ghostMaxOpacity,
       });
 
       if (preset === "electric_blink") {
@@ -1422,6 +1525,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     let heavyZoomTarget: { x: number; y: number; z: number } | null = null;
     let tipSparkAccum = 0;
     let dashRingAccum = 0;
+    let dashGhostAccum = 0;
     let currentTimeScale = 1.0;
     let clashCineCooldown = 0;
     let lastFlashAtMs = -10000;
@@ -1610,6 +1714,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       heavyZoomTimer = 0;
       heavyZoomTarget = null;
       tipSparkAccum = 0;
+      dashRingAccum = 0;
+      dashGhostAccum = 0;
       clashCineCooldown = 0;
       clashCine = null;
       awakenSeq = null;
@@ -3022,36 +3128,43 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           sim.p2.spinAngle += sp2 * (sim.p2.rpm / 3200) * 18 * rawDt;
         }
 
-        // Live tip-friction ground spark streaks while circling & chasing in the stadium bowl
+        // Live tip-friction orange sparks from the grounded steel tip while circling & dashing
         if (!sim.finished && phaseRef.current === "battling" && sim.hitStopTimer <= 0.001) {
           tipSparkAccum += rawDt;
           if (tipSparkAccum >= BATTLE_CONFIG.trails.tipSparkEmitIntervalSec) {
             tipSparkAccum = 0;
-            const emitTipSpark = (st: ArenaSimulation["p1"], tintHex: number) => {
+            const emitTipSpark = (st: ArenaSimulation["p1"]) => {
               const spd = Math.hypot(st.vx, st.vz);
               const gY = getDishHeight(st.x, st.z, sim.stadium);
-              if (st.bursted || st.ringOut || st.rpm < 220 || st.y > gY + 0.18 || spd < 2.2) return;
-              const sSlot = allocSlot(sparkPool);
-              sSlot.active = true;
-              sSlot.mesh.visible = true;
-              const moveAng = Math.atan2(st.vz, st.vx) + Math.PI + (Math.random() - 0.5) * 0.85;
-              const eject = 2.6 + Math.min(4.2, spd * 0.35);
-              sSlot.mesh.position.set(st.x, st.y + 0.06, st.z);
-              sSlot.mesh.rotation.set(0, -moveAng, 0);
-              sSlot.mesh.scale.setScalar(0.75 + Math.min(0.55, spd * 0.04));
-              (sSlot.mesh.material as THREE.MeshBasicMaterial).color.setHex(
-                Math.random() > 0.35 ? tintHex : 0xfef08a
-              );
-              sSlot.vx = Math.cos(moveAng) * eject;
-              sSlot.vy = 1.4 + Math.random() * 1.8;
-              sSlot.vz = Math.sin(moveAng) * eject;
-              sSlot.life = 0;
-              sSlot.maxLife = 0.24;
-              sSlot.growRate = 0;
-              sSlot.baseOpacity = 0.88;
+              if (st.bursted || st.ringOut || st.rpm < 220 || st.y > gY + 0.20 || spd < 1.8) return;
+              const emitCount = spd > 7.5 || st.activeAction === "dash" ? 2 : 1;
+              for (let k = 0; k < emitCount; k++) {
+                const sSlot = allocSlot(sparkPool);
+                sSlot.active = true;
+                sSlot.mesh.visible = true;
+                const moveAng = Math.atan2(st.vz, st.vx) + Math.PI + (Math.random() - 0.5) * 0.72;
+                const eject = 2.8 + Math.min(4.6, spd * 0.38) + Math.random() * 1.1;
+                sSlot.mesh.position.set(st.x, gY + 0.045, st.z);
+                sSlot.mesh.rotation.set(0, -moveAng, 0);
+                sSlot.mesh.scale.setScalar(0.68 + Math.min(0.55, spd * 0.045));
+                const sparkHex =
+                  Math.random() > 0.22
+                    ? Math.random() > 0.45
+                      ? 0xf97316
+                      : 0xfb923c
+                    : 0xfef08a;
+                (sSlot.mesh.material as THREE.MeshBasicMaterial).color.setHex(sparkHex);
+                sSlot.vx = Math.cos(moveAng) * eject;
+                sSlot.vy = 1.5 + Math.random() * 2.1;
+                sSlot.vz = Math.sin(moveAng) * eject;
+                sSlot.life = 0;
+                sSlot.maxLife = 0.23;
+                sSlot.growRate = 0;
+                sSlot.baseOpacity = 0.90;
+              }
             };
-            emitTipSpark(sim.p1, p1BaseTrailColor.getHex());
-            emitTipSpark(sim.p2, p2BaseTrailColor.getHex());
+            emitTipSpark(sim.p1);
+            emitTipSpark(sim.p2);
           }
         }
 
@@ -3163,17 +3276,25 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         moteMat.uniforms["uTime"].value = now * 0.001;
         const isDashing = state.state === "active" && state.activeAction === "dash";
         const isRailDash = isDashing && state.actionVariant !== "forward";
-        const trailMat = trailMesh.material as THREE.MeshBasicMaterial;
-        trailMat.color.copy(isRailDash ? railBlueTrailColor : isP1 ? p1BaseTrailColor : p2BaseTrailColor);
-        trailMat.opacity = isRailDash
-          ? 0.88
-          : Math.min(
-              BATTLE_CONFIG.trails.motionStreakMaxOpacity,
-              BATTLE_CONFIG.trails.motionStreakMinOpacity +
-                speedNorm * 0.26 +
-                (isDashing ? 0.32 : 0) +
-                (state.specialBuffTimer > 0 ? 0.22 : 0)
-            );
+        const trailMat = trailMesh.material as THREE.ShaderMaterial;
+        const tipTrailMat = tipTrailMesh.material as THREE.ShaderMaterial;
+        trailMat.uniforms["uColor"].value.copy(isRailDash ? railBlueTrailColor : isP1 ? p1BaseTrailColor : p2BaseTrailColor);
+        trailMat.uniforms["uOpacity"].value =
+          state.bursted || state.ringOut
+            ? 0
+            : isRailDash
+            ? 0.36
+            : Math.min(
+                0.30,
+                0.08 +
+                  speedNorm * 0.12 +
+                  (isDashing ? 0.14 : 0) +
+                  (state.specialBuffTimer > 0 ? 0.08 : 0)
+              );
+        tipTrailMat.uniforms["uOpacity"].value =
+          state.bursted || state.ringOut
+            ? 0
+            : Math.min(0.95, 0.22 + speedNorm * 0.62 + (isDashing ? 0.20 : 0));
 
         // Blade-Matched Elemental Awakening Aura (Pulses softly at 100 Spirit, blazes full power while Awakened)
         const whoId = isP1 ? "p1" : "p2";
@@ -3226,12 +3347,17 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
 
         if (rig.ownerHalo) {
           rig.ownerHalo.visible = !state.bursted && !state.ringOut;
-          rig.ownerHalo.rotation.y += rawDt * (isP1 ? 2.4 : -2.4) * (isSpecialState && state.state === "windup" ? 2.5 : 1.0);
+          rig.ownerHalo.position.y = Math.max(-0.06, Math.min(0.06, dishGroundY - state.y + 0.015));
+          rig.ownerHalo.rotation.set(
+            -state.tiltX * 0.85,
+            rig.ownerHalo.rotation.y + rawDt * (isP1 ? 1.6 : -1.6),
+            -state.tiltZ * 0.85
+          );
           rig.ownerHalo.scale.setScalar(
             isSpecialState && state.state === "windup"
-              ? 0.76 + 0.22 * Math.sin(now * 0.03)
+              ? 0.82 + 0.16 * Math.sin(now * 0.03)
               : isSpecialState && state.state === "recover"
-              ? 0.88
+              ? 0.90
               : 1.0
           );
         }
@@ -3249,7 +3375,14 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           rig.discGroup.position.set(0, 0, 0);
         }
 
-        // Update 3D Tapered Energy Ribbon + Razor-Thin Tip Contact Spark Trail
+        // Update 3D Tapered Energy Ribbon + Razor-Thin White Tip Speed Streak (length strictly tied to speed)
+        const activeSegments = Math.max(
+          3,
+          Math.min(
+            TRAIL_SEGMENTS,
+            Math.round(3 + (TRAIL_SEGMENTS - 3) * Math.min(1, speedNorm * 0.92 + (isDashing ? 0.30 : 0)))
+          )
+        );
         const arr = (trailMesh.geometry.attributes.position as THREE.BufferAttribute).array as Float32Array;
         const tipArr = (tipTrailMesh.geometry.attributes.position as THREE.BufferAttribute).array as Float32Array;
         for (let i = 0; i < TRAIL_SEGMENTS; i++) {
@@ -3262,11 +3395,10 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           tz /= len;
           const px = -tz;
           const pz = tx;
+          const segFade = i < activeSegments ? 1 - i / activeSegments : 0;
           const halfWidth =
-            (1 - i / TRAIL_SEGMENTS) *
-            (state.activeAction === "dash" && state.state === "active"
-              ? 0.44 + speedNorm * 0.20
-              : 0.09 + speedNorm * 0.09);
+            segFade *
+            (isDashing ? 0.22 + speedNorm * 0.10 : 0.05 + speedNorm * 0.06);
           const idx6 = i * 6;
           arr[idx6] = pt.x + px * halfWidth;
           arr[idx6 + 1] = pt.y + 0.08;
@@ -3275,9 +3407,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           arr[idx6 + 4] = pt.y + 0.08;
           arr[idx6 + 5] = pt.z - pz * halfWidth;
 
-          const tipW = (1 - i / TRAIL_SEGMENTS) * (0.022 + speedNorm * 0.018);
-          const groundTipY = getDishHeight(pt.x, pt.z, sim.stadium) + 0.028;
-          const onBowl = pt.y <= groundTipY + 0.22;
+          const tipW = segFade * (0.018 + speedNorm * 0.026);
+          const groundTipY = getDishHeight(pt.x, pt.z, sim.stadium) + 0.032;
+          const onBowl = pt.y <= groundTipY + 0.24 && segFade > 0;
           tipArr[idx6] = pt.x + px * (onBowl ? tipW : 0);
           tipArr[idx6 + 1] = groundTipY;
           tipArr[idx6 + 2] = pt.z + pz * (onBowl ? tipW : 0);
@@ -3337,26 +3469,55 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         counterRingMesh.visible = false;
       }
 
-      // Pooled Dash Spin Rings while either top executes an active Dash
+      // Pooled Dash Spin Rings + Faint Ghost Blade Copies while either top executes an active Dash
       dashRingAccum += rawDt;
-      if (dashRingAccum >= 0.07) {
-        dashRingAccum = 0;
-        [sim.p1, sim.p2].forEach((b) => {
+      dashGhostAccum += rawDt;
+      const emitDashRingNow = dashRingAccum >= 0.07;
+      const emitDashGhostNow = dashGhostAccum >= BATTLE_CONFIG.trails.ghostEmitIntervalSec;
+      if (emitDashRingNow) dashRingAccum = 0;
+      if (emitDashGhostNow) dashGhostAccum = 0;
+      if (emitDashRingNow || emitDashGhostNow) {
+        [
+          { st: sim.p1, tintHex: p1BaseTrailColor.getHex() },
+          { st: sim.p2, tintHex: p2BaseTrailColor.getHex() },
+        ].forEach(({ st: b, tintHex }) => {
           if (b.state === "active" && b.activeAction === "dash" && !b.bursted && !b.ringOut) {
-            const dr = allocSlot(dashRingPool);
-            dr.active = true;
-            dr.mesh.visible = true;
-            dr.mesh.position.set(b.x, b.y + 0.18, b.z);
-            dr.mesh.rotation.set(0.35, Math.atan2(b.vx, b.vz), 0);
-            dr.mesh.scale.setScalar(0.9);
-            (dr.mesh.material as THREE.MeshBasicMaterial).color.setHex(0x38bdf8);
-            dr.vx = 0;
-            dr.vy = 0;
-            dr.vz = 0;
-            dr.life = 0;
-            dr.maxLife = 0.24;
-            dr.growRate = 5.5;
-            dr.baseOpacity = 0.62;
+            if (emitDashRingNow) {
+              const dr = allocSlot(dashRingPool);
+              dr.active = true;
+              dr.mesh.visible = true;
+              dr.mesh.position.set(b.x, b.y + 0.18, b.z);
+              dr.mesh.rotation.set(0.35, Math.atan2(b.vx, b.vz), 0);
+              dr.mesh.scale.setScalar(0.9);
+              (dr.mesh.material as THREE.MeshBasicMaterial).color.setHex(0x38bdf8);
+              dr.vx = 0;
+              dr.vy = 0;
+              dr.vz = 0;
+              dr.life = 0;
+              dr.maxLife = 0.24;
+              dr.growRate = 5.5;
+              dr.baseOpacity = 0.48;
+            }
+            if (emitDashGhostNow) {
+              const gh = allocSlot(dashGhostPool);
+              gh.active = true;
+              gh.mesh.visible = true;
+              gh.mesh.position.set(b.x, b.y + 0.02, b.z);
+              gh.mesh.rotation.set(b.tiltX, b.spinAngle, b.tiltZ);
+              gh.mesh.scale.setScalar(1.0);
+              const gMat = gh.mesh.material as THREE.ShaderMaterial;
+              gMat.uniforms["uColor"].value.setHex(
+                b.actionVariant !== "forward" ? 0x7dd3fc : tintHex
+              );
+              gMat.uniforms["uOpacity"].value = BATTLE_CONFIG.trails.ghostMaxOpacity;
+              gh.vx = 0;
+              gh.vy = 0;
+              gh.vz = 0;
+              gh.life = 0;
+              gh.maxLife = BATTLE_CONFIG.trails.ghostLifeSec;
+              gh.growRate = 0.22;
+              gh.baseOpacity = BATTLE_CONFIG.trails.ghostMaxOpacity;
+            }
           }
         });
       }
@@ -3438,7 +3599,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           p.mesh.visible = false;
           continue;
         }
-        if (turnLineSet.has(p)) {
+        if (turnLineSet.has(p) || ghostSet.has(p)) {
           p.mesh.position.x += p.vx * pDt;
           p.mesh.position.z += p.vz * pDt;
         } else {
@@ -3467,8 +3628,12 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           const s = 1 + p.life * p.growRate;
           p.mesh.scale.set(s, s, s);
         }
-        const mat = p.mesh.material as THREE.MeshBasicMaterial;
-        mat.opacity = Math.max(0, p.baseOpacity * (1 - p.life / p.maxLife));
+        const fadeOpacity = Math.max(0, p.baseOpacity * (1 - p.life / p.maxLife));
+        if (p.mesh.material instanceof THREE.ShaderMaterial) {
+          p.mesh.material.uniforms["uOpacity"].value = fadeOpacity;
+        } else {
+          (p.mesh.material as THREE.MeshBasicMaterial).opacity = fadeOpacity;
+        }
       }
 
         // Dynamic Cinematic Camera Rig (Lower, Closer Hero Broadcast Framing + Dynamic Fight Tracking + Wheel Zoom)
@@ -4141,6 +4306,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       domeGeo.dispose();
       boltGeo.dispose();
       turnLineGeo.dispose();
+      ghostTopGeo.dispose();
       lockReticlePlane.geometry.dispose();
       lockReticleMat.dispose();
       lockBeam.geometry.dispose();
