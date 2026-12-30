@@ -59,6 +59,7 @@ export interface ControlInput {
   dashAimZ?: number;
   sharpControl?: boolean;
   comboMove?: ComboMoveKind | null;
+  strike?: boolean;
 }
 
 export interface ComboTriggerEvent {
@@ -155,6 +156,8 @@ export interface BladeState {
   maxRpm: number;
   burstHp: number;
   maxBurstHp: number;
+  armourPips: number;
+  maxArmourPips: number;
   r: number;
   m: number;
   tilt: number;
@@ -253,6 +256,13 @@ export interface ArenaSimulation {
   cinematicTimer: number;
   cinematicFocus: "p1" | "p2" | "center" | null;
   ultCutscene: { owner: "p1" | "p2"; remaining: number; move: DataMoveSpec } | null;
+  clashDuel: {
+    active: boolean;
+    timer: number;
+    cooldown: number;
+    p1Presses: number;
+    targetPresses: number;
+  };
   clashCount: number;
   maxImpactForce: number;
   specialsUsed: number;
@@ -416,6 +426,8 @@ export function createInitialSimulation(
       maxRpm: stats.maxRpm,
       burstHp: boostedBurstHp,
       maxBurstHp: boostedBurstHp,
+      armourPips: 4,
+      maxArmourPips: 4,
       r: BLADE_COLLISION_RADIUS,
       m: stats.totalMassGrams,
       tilt: 0,
@@ -497,6 +509,13 @@ export function createInitialSimulation(
     cinematicTimer: 0,
     cinematicFocus: null,
     ultCutscene: null,
+    clashDuel: {
+      active: false,
+      timer: 0,
+      cooldown: 0,
+      p1Presses: 0,
+      targetPresses: 5,
+    },
     clashCount: 0,
     maxImpactForce: 0,
     specialsUsed: 0,
@@ -813,6 +832,7 @@ export function stepSimulation(
   blockHits: BlockHitEvent[];
   moveTimelineEvents: DataMoveTimelineEvent[];
   ultCutsceneEvent: { owner: "p1" | "p2"; move: DataMoveSpec; stage: "start" | "end" } | null;
+  clashDuelEvent: { outcome: "win" | "timeout"; owner: "p1" | "p2" } | null;
 } {
   const clashes: ClashEvent[] = [];
   const triangleCounters: TriangleCounterEvent[] = [];
@@ -829,25 +849,29 @@ export function stepSimulation(
   let comboTriggered: ComboTriggerEvent | null = null;
   let targetLockEvent: TargetLockEvent | null = null;
   let ultCutsceneEvent: { owner: "p1" | "p2"; move: DataMoveSpec; stage: "start" | "end" } | null = null;
+  let clashDuelEvent: { outcome: "win" | "timeout"; owner: "p1" | "p2" } | null = null;
+
+  const emptyResult = () => ({
+    clashes,
+    triangleCounters,
+    dodgeEvents,
+    perfectDodgeEvents,
+    turnEvents,
+    specialTriggered,
+    specialsTriggered,
+    dashTriggered,
+    jumpTriggered,
+    comboTriggered,
+    meteorImpacts,
+    targetLockEvent,
+    blockHits,
+    moveTimelineEvents,
+    ultCutsceneEvent,
+    clashDuelEvent,
+  });
 
   if (sim.finished) {
-    return {
-      clashes,
-      triangleCounters,
-      dodgeEvents,
-      perfectDodgeEvents,
-      turnEvents,
-      specialTriggered,
-      specialsTriggered,
-      dashTriggered,
-      jumpTriggered,
-      comboTriggered,
-      meteorImpacts,
-      targetLockEvent,
-      blockHits,
-      moveTimelineEvents,
-      ultCutsceneEvent,
-    };
+    return emptyResult();
   }
 
   // Section 5: ULT 1.2s cut scene freezes both tops, the meter and all timers
@@ -858,23 +882,7 @@ export function stepSimulation(
       sim.ultCutscene = null;
       ultCutsceneEvent = { owner: ended.owner, move: ended.move, stage: "end" };
     }
-    return {
-      clashes,
-      triangleCounters,
-      dodgeEvents,
-      perfectDodgeEvents,
-      turnEvents,
-      specialTriggered,
-      specialsTriggered,
-      dashTriggered,
-      jumpTriggered,
-      comboTriggered,
-      meteorImpacts,
-      targetLockEvent,
-      blockHits,
-      moveTimelineEvents,
-      ultCutsceneEvent,
-    };
+    return emptyResult();
   }
 
   if (sim.cinematicTimer > 0) {
@@ -884,26 +892,46 @@ export function stepSimulation(
 
   if (sim.hitStopTimer > 0) {
     sim.hitStopTimer = Math.max(0, sim.hitStopTimer - dt);
-    return {
-      clashes,
-      triangleCounters,
-      dodgeEvents,
-      perfectDodgeEvents,
-      turnEvents,
-      specialTriggered,
-      specialsTriggered,
-      dashTriggered,
-      jumpTriggered,
-      comboTriggered,
-      meteorImpacts,
-      targetLockEvent,
-      blockHits,
-      moveTimelineEvents,
-      ultCutsceneEvent,
-    };
+    return emptyResult();
   }
 
   sim.elapsed += dt;
+  if (sim.clashDuel.cooldown > 0) {
+    sim.clashDuel.cooldown = Math.max(0, sim.clashDuel.cooldown - dt);
+  }
+  if (sim.clashDuel.active) {
+    if (p1Input.strike && !sim.p1.ringOut && !sim.p1.bursted) {
+      sim.clashDuel.p1Presses += 1;
+      if (sim.clashDuel.p1Presses >= sim.clashDuel.targetPresses) {
+        sim.clashDuel.active = false;
+        sim.clashDuel.timer = 0;
+        sim.p1.spirit = Math.min(100, sim.p1.spirit + 15);
+        const dx = sim.p2.x - sim.p1.x;
+        const dz = sim.p2.z - sim.p1.z;
+        const d = Math.hypot(dx, dz) || 1;
+        sim.p2.vx += (dx / d) * 14.5;
+        sim.p2.vz += (dz / d) * 14.5;
+        if (!options?.unlimitedPractice) {
+          if (sim.p2.armourPips <= 0) {
+            sim.p2.burstHp = 0;
+            sim.p2.bursted = true;
+            sim.p2.vy = 5.4;
+          } else {
+            sim.p2.armourPips -= 1;
+            sim.p2.burstHp = Math.min(sim.p2.burstHp, Math.max(1, (sim.p2.armourPips / 4) * sim.p2.maxBurstHp));
+          }
+        }
+        clashDuelEvent = { outcome: "win", owner: "p1" };
+      }
+    }
+    if (sim.clashDuel.active) {
+      sim.clashDuel.timer = Math.max(0, sim.clashDuel.timer - dt);
+      if (sim.clashDuel.timer <= 0) {
+        sim.clashDuel.active = false;
+        clashDuelEvent = { outcome: "timeout", owner: "p2" };
+      }
+    }
+  }
   const pillars = getStadiumPillars(sim.stadium);
   for (let bi = 0; bi < sim.mapBlocks.length; bi++) {
     sim.mapBlocks[bi].p1Cooldown = Math.max(0, sim.mapBlocks[bi].p1Cooldown - dt);
@@ -1614,6 +1642,13 @@ export function stepSimulation(
         if (!options?.unlimitedPractice) {
           foe.burstHp = Math.max(0, foe.burstHp - move.hit.damage);
           foe.rpm = Math.max(0, foe.rpm - move.hit.damage * 8);
+          if (move.hit.knockback >= 1.2 || move.hit.damage >= 18) {
+            if (foe.armourPips <= 0) {
+              foe.burstHp = 0;
+            } else {
+              foe.armourPips -= 1;
+            }
+          }
           if (foe.burstHp <= 0) {
             foe.bursted = true;
             foe.vy = 5.4;
@@ -2320,6 +2355,39 @@ export function stepSimulation(
       const isHeavyHit = impactForceNorm >= BATTLE_CONFIG.heavyHit.impactForceThreshold || hitSpeed >= 5.2;
       const isStrongClash = !isBurst && (impactForceNorm >= BATTLE_CONFIG.clashCinematic.strongImpactThreshold || hitSpeed >= 6.8);
 
+      // Section 2 Armour: 4 pips; heavy hits remove one; 0 pips + heavy hit = burst
+      if (isHeavyHit && !isBurst && !options?.unlimitedPractice && !options?.pauseRpmDrain) {
+        if (b1.invincibleTimer <= 0 && dmgToB1 >= 4.0) {
+          if (b1.armourPips <= 0) {
+            b1.burstHp = 0;
+            b1.bursted = true;
+            b1.vy = 5.4;
+            isBurst = true;
+          } else {
+            b1.armourPips -= 1;
+          }
+        }
+        if (b2.invincibleTimer <= 0 && dmgToB2 >= 4.0) {
+          if (b2.armourPips <= 0) {
+            b2.burstHp = 0;
+            b2.bursted = true;
+            b2.vy = 5.4;
+            isBurst = true;
+          } else {
+            b2.armourPips -= 1;
+          }
+        }
+      }
+
+      // Section 2 Clash Duel: Heavy hits trigger 5-tap duel (4s limit, 8s cooldown)
+      if (isHeavyHit && !isBurst && !sim.clashDuel.active && sim.clashDuel.cooldown <= 0 && !options?.unlimitedPractice) {
+        sim.clashDuel.active = true;
+        sim.clashDuel.timer = 4.0;
+        sim.clashDuel.cooldown = 8.0;
+        sim.clashDuel.p1Presses = 0;
+        sim.clashDuel.targetPresses = 5;
+      }
+
       // Classic 0.8s Counter Ring window opens on heavy incoming hits (with 3.0s cooldown)
       if ((isHeavyHit || (isDashClash && hitSpeed >= 3.8)) && !isBurst) {
         if (b1.counterCooldownTimer <= 0 && b1.counterLockWindowTimer <= 0 && b1.comboArtCooldown <= 0 && dmgToB1 >= dmgToB2 * 0.85) {
@@ -2445,5 +2513,6 @@ export function stepSimulation(
     blockHits,
     moveTimelineEvents,
     ultCutsceneEvent,
+    clashDuelEvent,
   };
 }

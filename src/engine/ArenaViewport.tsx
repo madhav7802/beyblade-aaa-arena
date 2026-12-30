@@ -145,14 +145,19 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
   const p1RpmBarRef = useRef<HTMLDivElement | null>(null);
   const p1BurstTextRef = useRef<HTMLSpanElement | null>(null);
   const p1BurstBarRef = useRef<HTMLDivElement | null>(null);
+  const p1PipsRef = useRef<HTMLDivElement | null>(null);
   const p1EnergyTextRef = useRef<HTMLSpanElement | null>(null);
   const p1EnergyBarRef = useRef<HTMLDivElement | null>(null);
   const p2RpmTextRef = useRef<HTMLSpanElement | null>(null);
   const p2RpmBarRef = useRef<HTMLDivElement | null>(null);
   const p2BurstTextRef = useRef<HTMLSpanElement | null>(null);
   const p2BurstBarRef = useRef<HTMLDivElement | null>(null);
+  const p2PipsRef = useRef<HTMLDivElement | null>(null);
   const p2EnergyTextRef = useRef<HTMLSpanElement | null>(null);
   const p2EnergyBarRef = useRef<HTMLDivElement | null>(null);
+  const launchTimingPosRef = useRef<number>(0.5);
+  const launchTimingMarkerRef = useRef<HTMLDivElement | null>(null);
+  const launchTimingZoneRef = useRef<HTMLSpanElement | null>(null);
   const clockMetaRef = useRef<HTMLDivElement | null>(null);
   const clockTimeRef = useRef<HTMLDivElement | null>(null);
   const perfBadgeRef = useRef<HTMLDivElement | null>(null);
@@ -437,6 +442,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     setP1SpinDir(p1Build.spinDirection);
     pausedRef.current = false;
     setPaused(false);
+    soundEngine.setPaused(false);
     inputLayerRef.current?.clearHeld();
     resetSceneMatchRef.current?.();
     if (autoStart) {
@@ -456,10 +462,27 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
 
   const startLaunchSequence = (overrideP1Launch?: LaunchParams) => {
     if (phaseRef.current !== "prelaunch") return;
-    const launchCfg = overrideP1Launch ?? p1Launch;
+    let launchVerdict: string | null = null;
+    let launchCfg: LaunchParams;
+    if (overrideP1Launch) {
+      launchCfg = overrideP1Launch;
+    } else {
+      const pos = launchTimingPosRef.current;
+      const isPerfect = Math.abs(pos - 0.5) <= 0.08;
+      const isGood = Math.abs(pos - 0.18) <= 0.09 || Math.abs(pos - 0.82) <= 0.09;
+      const timedPower = isPerfect ? 100 : isGood ? 90 : 75;
+      launchVerdict = isPerfect
+        ? "PERFECT · 100 SPIN"
+        : isGood
+        ? "GOOD · 90 SPIN"
+        : "MISS · 75 SPIN";
+      launchCfg = { ...p1Launch, power: timedPower };
+      setP1Launch(launchCfg);
+    }
     phaseRef.current = "countdown";
     setPhase("countdown");
     soundEngine.preloadAnnouncerClips();
+    soundEngine.setPaused(false);
     soundEngine.startBgm();
     onLocalInput?.({ moveX: 0, moveZ: 0, dash: false, special: false }, launchCfg);
 
@@ -504,7 +527,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             bladeName: launchLayer.name,
             elementLabel: launchLayer.elementLabel ?? launchLayer.subtitle,
             specialName: "LET IT RIP!",
-            abilityName: `${launchCfg.power}% RIPCORD`,
+            abilityName: launchVerdict ?? `${launchCfg.power}% RIPCORD`,
             abilityDesc: `${launchCfg.spinDir.toUpperCase()} Spin · ${launchCfg.angleDeg}° Launch Bank`,
             image: launchLayer.cutsceneImage,
             accentColor: "#22d3ee",
@@ -531,7 +554,10 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     if (phaseRef.current !== "battling" || pausedRef.current) return;
     if (who === "p1") {
       const sim = simRef.current;
-      if (sim && sim.p1.targetLockWindowTimer > 0) {
+      if (sim && sim.clashDuel.active) {
+        pendingActionsRef.current.p1Strike = true;
+        soundEngine.playJump();
+      } else if (sim && sim.p1.targetLockWindowTimer > 0) {
         pendingActionsRef.current.p1ComboMove = "target_lock_finisher";
       } else {
         pendingActionsRef.current.p1Action = "dash";
@@ -627,12 +653,14 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const next = !pausedRef.current;
     pausedRef.current = next;
     setPaused(next);
+    soundEngine.setPaused(next);
     inputLayerRef.current?.clearHeld();
     pendingActionsRef.current.p1Action = null;
     pendingActionsRef.current.p1BackHeld = false;
     pendingActionsRef.current.p1DodgeDir = null;
     pendingActionsRef.current.p1Jump = false;
     pendingActionsRef.current.p1ComboMove = null;
+    pendingActionsRef.current.p1Strike = false;
     pendingActionsRef.current.p2Action = null;
     pendingActionsRef.current.p2BackHeld = false;
     pendingActionsRef.current.p2DodgeDir = null;
@@ -648,7 +676,10 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     }
     const sim = simRef.current;
     if (!sim || phaseRef.current !== "battling" || pausedRef.current) return;
-    if (sim.p1.targetLockWindowTimer > 0) {
+    if (sim.clashDuel.active) {
+      pendingActionsRef.current.p1Strike = true;
+      soundEngine.playJump();
+    } else if (sim.p1.targetLockWindowTimer > 0) {
       pendingActionsRef.current.p1ComboMove = "target_lock_finisher";
     } else if (sim.p1.counterLockWindowTimer > 0 || sim.p1.freeCounterTimer > 0) {
       pendingActionsRef.current.p1ComboMove = "counter_lock_intercept";
@@ -664,6 +695,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     p1DodgeDir: { x: number; z: number } | null;
     p1Jump: boolean;
     p1ComboMove: ComboMoveKind | null;
+    p1Strike: boolean;
     p2Action: TopActionType | null;
     p2BackHeld: boolean;
     p2DodgeDir: { x: number; z: number } | null;
@@ -675,6 +707,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     p1DodgeDir: null,
     p1Jump: false,
     p1ComboMove: null,
+    p1Strike: false,
     p2Action: null,
     p2BackHeld: false,
     p2DodgeDir: null,
@@ -2679,6 +2712,28 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         }
       }
 
+      if (phaseRef.current === "prelaunch") {
+        const pos = 0.5 + 0.48 * Math.sin(now * 0.0038);
+        launchTimingPosRef.current = pos;
+        if (launchTimingMarkerRef.current) {
+          launchTimingMarkerRef.current.style.left = `${(pos * 100).toFixed(1)}%`;
+        }
+        if (launchTimingZoneRef.current) {
+          const isPerfect = Math.abs(pos - 0.5) <= 0.08;
+          const isGood = Math.abs(pos - 0.18) <= 0.09 || Math.abs(pos - 0.82) <= 0.09;
+          launchTimingZoneRef.current.textContent = isPerfect
+            ? "PERFECT · 100"
+            : isGood
+            ? "GOOD · 90"
+            : "MISS · 75";
+          launchTimingZoneRef.current.style.color = isPerfect
+            ? "#facc15"
+            : isGood
+            ? "#38bdf8"
+            : "#94a3b8";
+        }
+      }
+
       const sim = simRef.current;
       if (!sim) {
         composer.render();
@@ -3101,6 +3156,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           dodgeDir: pendingActionsRef.current.p1DodgeDir,
           jump: pendingActionsRef.current.p1Jump,
           comboMove: pendingActionsRef.current.p1ComboMove,
+          strike: pendingActionsRef.current.p1Strike,
           sharpControl: true,
         };
 
@@ -3167,7 +3223,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               CLASH_CFG.step,
               stepsRun === 0
                 ? p1Input
-                : { ...p1Input, action: null, backHeld: false, dodgeDir: null, jump: false, comboMove: null },
+                : { ...p1Input, action: null, backHeld: false, dodgeDir: null, jump: false, comboMove: null, strike: false },
               stepsRun === 0
                 ? p2Input
                 : { ...p2Input, action: null, backHeld: false, dodgeDir: null, jump: false, comboMove: null },
@@ -3182,6 +3238,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               pendingActionsRef.current.p1DodgeDir = null;
               pendingActionsRef.current.p1Jump = false;
               pendingActionsRef.current.p1ComboMove = null;
+              pendingActionsRef.current.p1Strike = false;
               pendingActionsRef.current.p2Action = null;
               pendingActionsRef.current.p2BackHeld = false;
               pendingActionsRef.current.p2DodgeDir = null;
@@ -3794,6 +3851,17 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               wave.baseOpacity = 0.68;
               soundEngine.playJump();
             });
+
+            if (stepOut.clashDuelEvent) {
+              if (stepOut.clashDuelEvent.outcome === "win") {
+                showSlowMoBadge("⚔ CLASH DUEL WIN! +15 SPIRIT", 750);
+                triggerSpeedLines(320);
+                triggerScreenFlash("rgba(56,189,248,0.45)");
+                soundEngine.playClash(1.25);
+              } else {
+                showSlowMoBadge("CLASH DUEL EXPIRED", 500);
+              }
+            }
 
             stepOut.turnEvents.forEach((te) => {
               const line = allocSlot(turnLinePool);
@@ -5026,6 +5094,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               : `${p1Eng}%`;
         }
         const strikeWindow =
+          sim.clashDuel.active ||
           sim.p1.targetLockWindowTimer > 0 ||
           sim.p1.counterLockWindowTimer > 0 ||
           sim.p1.freeCounterTimer > 0 ||
@@ -5053,8 +5122,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         const ultReady = sim.p1.state === "idle" && p1Eng >= 100 && !sim.ultCutscene;
 
         if (p1DashBtnRef.current) {
-          p1DashBtnRef.current.disabled = !canDash;
-          p1DashBtnRef.current.dataset.ready = canDash ? "true" : "false";
+          p1DashBtnRef.current.disabled = !(canDash || strikeWindow);
+          p1DashBtnRef.current.dataset.ready = strikeWindow ? "true" : canDash ? "true" : "false";
         }
         if (modernDashBtnRef.current) {
           modernDashBtnRef.current.dataset.ready = strikeWindow ? "strike" : canDash ? "true" : "false";
@@ -5140,12 +5209,43 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           p1SpecialBtnRef.current.disabled = !ready;
           p1SpecialBtnRef.current.dataset.ready = ready ? "true" : "false";
         }
+        if (p1PipsRef.current) {
+          const kids = p1PipsRef.current.children;
+          for (let i = 0; i < kids.length; i++) {
+            const pipEl = kids[i] as HTMLElement;
+            const active = i < sim.p1.armourPips;
+            pipEl.style.backgroundColor = active
+              ? sim.p1.armourPips <= 1
+                ? "#f43f5e"
+                : "#34d399"
+              : "rgba(51, 65, 85, 0.55)";
+            pipEl.style.boxShadow = active ? "0 0 6px rgba(52,211,153,0.45)" : "none";
+          }
+        }
+        if (p2PipsRef.current) {
+          const kids = p2PipsRef.current.children;
+          for (let i = 0; i < kids.length; i++) {
+            const pipEl = kids[i] as HTMLElement;
+            const active = i < sim.p2.armourPips;
+            pipEl.style.backgroundColor = active
+              ? sim.p2.armourPips <= 1
+                ? "#f43f5e"
+                : "#fb7185"
+              : "rgba(51, 65, 85, 0.55)";
+            pipEl.style.boxShadow = active ? "0 0 6px rgba(251,113,133,0.45)" : "none";
+          }
+        }
         if (p1BuffBadgeRef.current) {
           if (sim.p1.state === "stunned") {
             p1BuffBadgeRef.current.style.display = "inline-flex";
             p1BuffBadgeRef.current.style.borderColor = "#f43f5e";
             p1BuffBadgeRef.current.style.color = "#fecdd3";
             p1BuffBadgeRef.current.textContent = `⚠ STUNNED (${sim.p1.stateTimer.toFixed(2)}s)`;
+          } else if (sim.clashDuel.active) {
+            p1BuffBadgeRef.current.style.display = "inline-flex";
+            p1BuffBadgeRef.current.style.borderColor = "#facc15";
+            p1BuffBadgeRef.current.style.color = "#fef08a";
+            p1BuffBadgeRef.current.textContent = `⚔ CLASH DUEL ${sim.clashDuel.p1Presses}/${sim.clashDuel.targetPresses} (${sim.clashDuel.timer.toFixed(1)}s) · STRIKE!`;
           } else if (sim.p1.invincibleTimer > 0) {
             p1BuffBadgeRef.current.style.display = "inline-flex";
             p1BuffBadgeRef.current.style.borderColor = "#22d3ee";
@@ -5339,6 +5439,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       awakenStrikeOrbMat.dispose();
       afterimagePass.dispose();
       ue5GradePass.dispose();
+      soundEngine.setPaused(false);
       renderer.dispose();
     };
   }, [stadiumKey, p1BuildKey, p2BuildKey]);
@@ -5586,6 +5687,11 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                   style={{ width: `${hud.p1BurstPct}%`, backgroundColor: "#34d399" }}
                 />
               </div>
+              <div ref={p1PipsRef} className="grid grid-cols-4 gap-0.5 mt-1" aria-label="P1 Armour Pips">
+                {[0, 1, 2, 3].map((idx) => (
+                  <span key={idx} className="h-1 rounded-xs bg-emerald-400 transition-colors" />
+                ))}
+              </div>
             </div>
             <div>
               <div className="flex justify-between text-slate-400 mb-0.5 font-semibold">
@@ -5726,6 +5832,11 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                   style={{ width: `${hud.p2BurstPct}%`, backgroundColor: "#34d399" }}
                 />
               </div>
+              <div ref={p2PipsRef} className="grid grid-cols-4 gap-0.5 mt-1" aria-label="P2 Armour Pips">
+                {[0, 1, 2, 3].map((idx) => (
+                  <span key={idx} className="h-1 rounded-xs bg-rose-400 transition-colors" />
+                ))}
+              </div>
             </div>
             <div>
               <div className="flex justify-between text-slate-400 mb-0.5 font-semibold">
@@ -5845,8 +5956,38 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             </div>
           </div>
 
-          {/* Center Slanted Anime Launch Trigger Button */}
+          {/* Center Slanted Anime Launch Timing Gauge + Trigger Button */}
           <div className="flex flex-col items-center gap-1.5">
+            <div className="w-[240px] px-2.5 py-1.5 rounded-lg bg-slate-950/92 border border-cyan-500/45 shadow-lg">
+              <div className="flex items-center justify-between text-[9px] font-mono-tech uppercase tracking-wider mb-1">
+                <span className="text-slate-400">LAUNCH TIMING</span>
+                <span ref={launchTimingZoneRef} className="font-bold text-amber-300">
+                  PERFECT · 100
+                </span>
+              </div>
+              <div className="relative h-2.5 rounded-full bg-slate-800/95 overflow-hidden border border-slate-700">
+                <div
+                  className="absolute inset-y-0 bg-sky-400/45 border-x border-sky-300/70"
+                  style={{ left: "9%", width: "18%" }}
+                  title="Good Target (90)"
+                />
+                <div
+                  className="absolute inset-y-0 bg-amber-400/70 border-x border-amber-200"
+                  style={{ left: "42%", width: "16%" }}
+                  title="Perfect Target (100)"
+                />
+                <div
+                  className="absolute inset-y-0 bg-sky-400/45 border-x border-sky-300/70"
+                  style={{ left: "73%", width: "18%" }}
+                  title="Good Target (90)"
+                />
+                <div
+                  ref={launchTimingMarkerRef}
+                  className="absolute top-0 bottom-0 w-1.5 -translate-x-1/2 rounded-full bg-white shadow-[0_0_8px_#fff]"
+                  style={{ left: "50%" }}
+                />
+              </div>
+            </div>
             {!(inputMode === "touch" && !controlSettings.classicControls) && (
               <button
                 onClick={() => startLaunchSequence()}
@@ -6541,6 +6682,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                   onClick={() => {
                     pausedRef.current = false;
                     setPaused(false);
+                    soundEngine.setPaused(false);
                     onExitArena();
                   }}
                   className="min-h-[48px] w-full px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-display font-bold text-xs uppercase tracking-wider cursor-pointer"

@@ -12,6 +12,7 @@ class SoundEngine {
   private masterGain: GainNode | null = null;
   private sfxEnabled = true;
   private bgmEnabled = true;
+  private paused = false;
   private volume = 0.55;
   private bgmTimer: number | null = null;
   private bgmStep = 0;
@@ -58,6 +59,20 @@ class SoundEngine {
     }
     if (!bgmEnabled) {
       this.stopBgm();
+    }
+  }
+
+  public setPaused(paused: boolean): void {
+    this.paused = paused;
+    if (!this.ctx) return;
+    try {
+      if (paused && this.ctx.state === "running") {
+        void this.ctx.suspend();
+      } else if (!paused && this.ctx.state === "suspended") {
+        void this.ctx.resume();
+      }
+    } catch {
+      // Ignore WebAudio state transitions in headless environments
     }
   }
 
@@ -316,6 +331,7 @@ class SoundEngine {
   }
 
   public startBgm(): void {
+    this.paused = false;
     if (!this.bgmEnabled || this.bgmTimer !== null) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
@@ -324,7 +340,7 @@ class SoundEngine {
     const leadPattern = [261.63, 311.13, 392.0, 523.25, 392.0, 466.16, 392.0, 311.13];
 
     this.bgmTimer = window.setInterval(() => {
-      if (!this.bgmEnabled || !this.ctx || !this.masterGain) return;
+      if (this.paused || !this.bgmEnabled || !this.ctx || !this.masterGain) return;
       const now = this.ctx.currentTime;
       const step = this.bgmStep % 8;
 
@@ -363,6 +379,7 @@ class SoundEngine {
   }
 
   public stopBgm(): void {
+    this.paused = false;
     if (this.bgmTimer !== null) {
       window.clearInterval(this.bgmTimer);
       this.bgmTimer = null;
