@@ -2,6 +2,8 @@ import React, { useState } from "react";
 import { CareerSaveData, MatchResultSummary, StadiumId } from "@/types/game";
 import { CAREER_OPPONENTS, DEFAULT_UPGRADES, STADIUMS, getStadiumById } from "@/data/partsCatalog";
 import { ArenaViewport } from "@/engine/ArenaViewport";
+import { ArenaMapMinimap } from "@/components/ui/ArenaMapMinimap";
+import { ALL_ARENA_MAP_IDS } from "@/engine/mapLoader";
 
 interface QuickBattleViewProps {
   save: CareerSaveData;
@@ -102,6 +104,39 @@ export const QuickBattleView: React.FC<QuickBattleViewProps> = ({ save, onRecord
             ))}
           </div>
         </div>
+      </div>
+
+      {/* Compact Visual Map Picker for the 4 maps.json arenas */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        {ALL_ARENA_MAP_IDS.map((mId) => {
+          const st = getStadiumById(mId);
+          const active = stadiumId === mId;
+          return (
+            <button
+              key={mId}
+              type="button"
+              onClick={() => {
+                setStadiumId(mId);
+                setMatchKey((k) => k + 1);
+              }}
+              className={`px-3 py-2 rounded-xl border text-left flex items-center gap-2.5 transition cursor-pointer ${
+                active
+                  ? "bg-cyan-950/70 border-cyan-400 shadow-[0_0_16px_rgba(34,211,238,0.28)]"
+                  : "bg-slate-900/80 border-slate-800 hover:border-cyan-500/50"
+              }`}
+            >
+              <ArenaMapMinimap mapId={mId} size={44} />
+              <div className="min-w-0">
+                <div className="text-xs font-display font-bold uppercase text-white truncate">
+                  {st.name}
+                </div>
+                <div className="text-[10px] font-mono-tech text-cyan-300/85 truncate">
+                  {st.subtitle.replace("Map Spec · ", "")}
+                </div>
+              </div>
+            </button>
+          );
+        })}
       </div>
 
       <ArenaViewport

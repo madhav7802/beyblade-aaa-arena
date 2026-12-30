@@ -3,6 +3,7 @@ import { ArrowRight, Check, Compass, ShieldAlert, Swords } from "lucide-react";
 import { CareerOpponent, StadiumConfig, StadiumId } from "@/types/game";
 import { CAREER_OPPONENTS, STADIUMS } from "@/data/partsCatalog";
 import { SlantButton } from "@/components/ui/SlantButton";
+import { ArenaMapMinimap } from "@/components/ui/ArenaMapMinimap";
 
 interface ArenaSelectPageProps {
   selectedStadiumId: StadiumId;
@@ -75,13 +76,24 @@ export const ArenaSelectPage: React.FC<ArenaSelectPageProps> = ({
               }`}
             >
               <div>
-                <div className="flex items-center justify-between gap-2 mb-3">
-                  <span
-                    className="w-3.5 h-3.5 rounded-full border border-white/50"
-                    style={{ backgroundColor: stadium.neonAccentColor }}
-                  />
+                <div className="flex items-start justify-between gap-2 mb-2.5">
+                  <div className="flex items-center gap-2.5">
+                    {stadium.mapId ? (
+                      <ArenaMapMinimap mapId={stadium.mapId} size={68} />
+                    ) : (
+                      <span
+                        className="w-3.5 h-3.5 rounded-full border border-white/50"
+                        style={{ backgroundColor: stadium.neonAccentColor }}
+                      />
+                    )}
+                    {stadium.mapId && (
+                      <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/35 text-[9px] font-mono-tech font-bold uppercase text-cyan-300">
+                        Tactical Map
+                      </span>
+                    )}
+                  </div>
                   {isSelected && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-400 text-slate-950 text-[10px] font-mono-tech font-bold uppercase">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-400 text-slate-950 text-[10px] font-mono-tech font-bold uppercase shrink-0">
                       <Check className="w-3 h-3" /> Selected
                     </span>
                   )}

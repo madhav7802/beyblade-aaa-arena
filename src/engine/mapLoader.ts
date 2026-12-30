@@ -3,6 +3,12 @@ import rawMapsData from "@/data/maps.json";
 export type ArenaMapId = "rail_ring" | "pillar_gates" | "crate_cross" | "twin_orbit";
 
 export const PHASE_1_ACTIVE_MAP_IDS: readonly ArenaMapId[] = ["rail_ring"];
+export const ALL_ARENA_MAP_IDS: readonly ArenaMapId[] = [
+  "rail_ring",
+  "pillar_gates",
+  "crate_cross",
+  "twin_orbit",
+];
 
 export interface RawMapRail {
   r: number;

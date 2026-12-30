@@ -12,6 +12,9 @@ export type GameMode =
 
 export type StadiumId =
   | "rail_ring"
+  | "pillar_gates"
+  | "crate_cross"
+  | "twin_orbit"
   | "cyber_caldera"
   | "hyper_vortex"
   | "titanium_bastion"
