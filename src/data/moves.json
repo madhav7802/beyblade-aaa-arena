@@ -217,6 +217,60 @@
       },
       "banner": "/assets/cutscenes/cutscene-bronze-bull.jpg",
       "colorHex": "#06b6d4"
+    },
+    {
+      "id": "cyan_zigzag",
+      "name": "Zigzag",
+      "blade": "aegis_leviathan",
+      "bladeAlias": "cyan_beast",
+      "type": "sp",
+      "cost": 40,
+      "cooldown": 6,
+      "windup": 0.35,
+      "active": 0.72,
+      "recover": 0.4,
+      "motion": {
+        "kind": "zigzag_dash",
+        "speed": 1.7
+      },
+      "hit": {
+        "radius": 0.09,
+        "damage": 15,
+        "knockback": 1.15
+      },
+      "fx": {
+        "trail": "cyan_lightning",
+        "impact": "cyan_lightning"
+      },
+      "banner": "/assets/cutscenes/cutscene-cyan-beast.jpg",
+      "colorHex": "#00e5ff"
+    },
+    {
+      "id": "cyan_storm_break",
+      "name": "Storm Break",
+      "blade": "aegis_leviathan",
+      "bladeAlias": "cyan_beast",
+      "type": "ult",
+      "cost": 100,
+      "cooldown": 8,
+      "windup": 0.25,
+      "active": 0.65,
+      "recover": 0.4,
+      "motion": {
+        "kind": "storm_break",
+        "speed": 1.9
+      },
+      "hit": {
+        "radius": 0.38,
+        "damage": 22,
+        "knockback": 1.85
+      },
+      "fx": {
+        "trail": "cyan_lightning",
+        "impact": "cyan_lightning"
+      },
+      "banner": "/assets/cutscenes/cutscene-cyan-beast.jpg",
+      "colorHex": "#38bdf8"
     }
   ]
 }

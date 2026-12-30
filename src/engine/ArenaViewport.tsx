@@ -3380,6 +3380,37 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                       sh.growRate = 0;
                       sh.baseOpacity = 0.9;
                     }
+                  } else if (ev.move.fx.trail === "cyan_lightning") {
+                    for (let bi = 0; bi < 4; bi++) {
+                      const ang = (bi / 4) * Math.PI * 2 + Math.atan2(ev.dirZ, ev.dirX) + (bi % 2 === 0 ? 0.35 : -0.35);
+                      const bolt = allocSlot(boltPool);
+                      bolt.active = true;
+                      bolt.mesh.visible = true;
+                      bolt.mesh.position.set(ev.x + Math.cos(ang) * 0.45, ev.y + 0.24 + (bi % 2) * 0.14, ev.z + Math.sin(ang) * 0.45);
+                      bolt.mesh.rotation.set(0.22 * (bi % 2 === 0 ? 1 : -1), -ang, 0.4 * (bi % 2 === 0 ? -1 : 1));
+                      bolt.mesh.scale.set(1.0, 1.0, 1.25);
+                      (bolt.mesh.material as THREE.MeshBasicMaterial).color.setHex(bi % 2 === 0 ? 0x00e5ff : 0xe0f2fe);
+                      bolt.vx = Math.cos(ang) * 3.8;
+                      bolt.vy = 1.2;
+                      bolt.vz = Math.sin(ang) * 3.8;
+                      bolt.life = 0;
+                      bolt.maxLife = 0.26;
+                      bolt.growRate = 0.6;
+                      bolt.baseOpacity = 0.92;
+                    }
+                    const lw = allocSlot(wavePool);
+                    lw.active = true;
+                    lw.mesh.visible = true;
+                    lw.mesh.position.set(ev.x, ev.y + 0.14, ev.z);
+                    lw.mesh.scale.setScalar(0.85);
+                    (lw.mesh.material as THREE.MeshBasicMaterial).color.setHex(cHex);
+                    lw.vx = 0;
+                    lw.vy = 0;
+                    lw.vz = 0;
+                    lw.life = 0;
+                    lw.maxLife = ev.move.type === "ult" ? 0.42 : 0.28;
+                    lw.growRate = ev.move.type === "ult" ? 13.0 : 8.0;
+                    lw.baseOpacity = 0.80;
                   }
                 } else if (ev.event === "impact") {
                   shakeIntensity = Math.max(shakeIntensity, reducedFlashRef.current ? 0.04 : 0.13);
@@ -3481,6 +3512,25 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                       sh.maxLife = 0.38;
                       sh.growRate = 0;
                       sh.baseOpacity = 0.92;
+                    }
+                  } else if (ev.move.fx.impact === "cyan_lightning") {
+                    triggerScreenFlash("rgba(0,229,255,0.75)");
+                    for (let bi = 0; bi < 4; bi++) {
+                      const ang = (bi / 4) * Math.PI * 2 + 0.4;
+                      const bolt = allocSlot(boltPool);
+                      bolt.active = true;
+                      bolt.mesh.visible = true;
+                      bolt.mesh.position.set(ev.x, ev.y + 0.22, ev.z);
+                      bolt.mesh.rotation.set(0.35, -ang, 0.25);
+                      bolt.mesh.scale.set(1.1, 1.1, 1.4);
+                      (bolt.mesh.material as THREE.MeshBasicMaterial).color.setHex(bi % 2 === 0 ? 0x00e5ff : 0xffffff);
+                      bolt.vx = Math.cos(ang) * 4.5;
+                      bolt.vy = 1.8;
+                      bolt.vz = Math.sin(ang) * 4.5;
+                      bolt.life = 0;
+                      bolt.maxLife = 0.28;
+                      bolt.growRate = 0.5;
+                      bolt.baseOpacity = 0.92;
                     }
                   }
                   for (let sp = 0; sp < 14; sp++) {

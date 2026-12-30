@@ -357,6 +357,17 @@ export function stepDataMove(
         const rushSpd = mv.motion.speed * 10.4;
         actor.vx = rt.dirX * rushSpd;
         actor.vz = rt.dirZ * rushSpd;
+      } else if (mv.motion.kind === "zigzag_dash") {
+        const px = -rt.dirZ;
+        const pz = rt.dirX;
+        const turnSpd = mv.motion.speed * 10.5;
+        actor.vx = (rt.dirX * 0.78 + px * 0.62) * turnSpd;
+        actor.vz = (rt.dirZ * 0.78 + pz * 0.62) * turnSpd;
+      } else if (mv.motion.kind === "storm_break") {
+        // Blink into strike range near rival first, then pause briefly before area burst
+        const res = positionBehindFoeStrike(actor, foe, arenaRadius, 0.4, 2.0);
+        rt.dirX = res.dirX;
+        rt.dirZ = res.dirZ;
       }
 
       outEvents.push({
@@ -463,15 +474,84 @@ export function stepDataMove(
       const rushSpd = mv.motion.speed * 10.4;
       actor.vx = rt.dirX * rushSpd;
       actor.vz = rt.dirZ * rushSpd;
+    } else if (mv.motion.kind === "zigzag_dash") {
+      if (rt.dashStep === 1 && rt.phaseTimer <= (mv.active * 2) / 3) {
+        rt.dashStep = 2;
+        const dx = foe.x - actor.x;
+        const dz = foe.z - actor.z;
+        const d = Math.hypot(dx, dz) || 1;
+        rt.dirX = dx / d;
+        rt.dirZ = dz / d;
+        const px = -rt.dirZ;
+        const pz = rt.dirX;
+        const turnSpd = mv.motion.speed * 10.8;
+        actor.vx = (rt.dirX * 0.76 - px * 0.65) * turnSpd;
+        actor.vz = (rt.dirZ * 0.76 - pz * 0.65) * turnSpd;
+        outEvents.push({
+          owner,
+          event: "active",
+          move: mv,
+          x: actor.x,
+          y: actor.y,
+          z: actor.z,
+          dirX: rt.dirX,
+          dirZ: rt.dirZ,
+          colorHex: mv.colorHex,
+        });
+      } else if (rt.dashStep === 2 && rt.phaseTimer <= mv.active / 3) {
+        rt.dashStep = 3;
+        const dx = foe.x - actor.x;
+        const dz = foe.z - actor.z;
+        const d = Math.hypot(dx, dz) || 1;
+        rt.dirX = dx / d;
+        rt.dirZ = dz / d;
+        const turnSpd = mv.motion.speed * 11.4;
+        actor.vx = rt.dirX * turnSpd;
+        actor.vz = rt.dirZ * turnSpd;
+        outEvents.push({
+          owner,
+          event: "active",
+          move: mv,
+          x: actor.x,
+          y: actor.y,
+          z: actor.z,
+          dirX: rt.dirX,
+          dirZ: rt.dirZ,
+          colorHex: mv.colorHex,
+        });
+      }
+    } else if (mv.motion.kind === "storm_break") {
+      if (rt.dashStep === 1 && rt.phaseTimer <= mv.active * 0.6) {
+        rt.dashStep = 2;
+        const dx = foe.x - actor.x;
+        const dz = foe.z - actor.z;
+        const d = Math.hypot(dx, dz) || 1;
+        rt.dirX = dx / d;
+        rt.dirZ = dz / d;
+        actor.vx *= 0.25;
+        actor.vz *= 0.25;
+        outEvents.push({
+          owner,
+          event: "active",
+          move: mv,
+          x: actor.x,
+          y: actor.y,
+          z: actor.z,
+          dirX: rt.dirX,
+          dirZ: rt.dirZ,
+          colorHex: mv.colorHex,
+        });
+      }
     }
 
     // Active hit-box check (one hit per target per move/dash, on real contact only)
-    if (!rt.hitApplied && !foe.ringOut && !foe.bursted && Math.abs(foe.y - actor.y) < 1.2) {
+    const stormBurstArmed = mv.motion.kind !== "storm_break" || rt.dashStep >= 2;
+    if (stormBurstArmed && !rt.hitApplied && !foe.ringOut && !foe.bursted && Math.abs(foe.y - actor.y) < 1.2) {
       const hdx = foe.x - actor.x;
       const hdz = foe.z - actor.z;
       const dist = Math.hypot(hdx, hdz);
       const hitEnvelope =
-        mv.motion.kind === "roar_wave"
+        mv.motion.kind === "roar_wave" || mv.motion.kind === "storm_break"
           ? Math.max(actor.r + foe.r + 0.12, mv.hit.radius * arenaRadius)
           : actor.r + foe.r + Math.max(0.08, mv.hit.radius * arenaRadius * 0.35);
       if (dist <= hitEnvelope) {
