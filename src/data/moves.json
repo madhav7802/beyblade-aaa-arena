@@ -108,6 +108,60 @@
       },
       "banner": "/assets/cutscenes/cutscene-gold-lion.jpg",
       "colorHex": "#eab308"
+    },
+    {
+      "id": "wolf_moon_circle",
+      "name": "Moon Circle",
+      "blade": "eclipse_scythe",
+      "bladeAlias": "silver_wolf",
+      "type": "sp",
+      "cost": 40,
+      "cooldown": 6,
+      "windup": 0.35,
+      "active": 1.25,
+      "recover": 0.4,
+      "motion": {
+        "kind": "moon_orbit",
+        "speed": 1.55
+      },
+      "hit": {
+        "radius": 0.09,
+        "damage": 14,
+        "knockback": 1.05
+      },
+      "fx": {
+        "trail": "violet_arcs_mist",
+        "impact": "violet_arcs_mist"
+      },
+      "banner": "/assets/cutscenes/cutscene-silver-wolf.jpg",
+      "colorHex": "#c084fc"
+    },
+    {
+      "id": "wolf_pack_hunt",
+      "name": "Pack Hunt",
+      "blade": "eclipse_scythe",
+      "bladeAlias": "silver_wolf",
+      "type": "ult",
+      "cost": 100,
+      "cooldown": 8,
+      "windup": 0.25,
+      "active": 0.96,
+      "recover": 0.4,
+      "motion": {
+        "kind": "pack_hunt",
+        "speed": 1.85
+      },
+      "hit": {
+        "radius": 0.09,
+        "damage": 11,
+        "knockback": 1.15
+      },
+      "fx": {
+        "trail": "violet_arcs_mist",
+        "impact": "violet_arcs_mist"
+      },
+      "banner": "/assets/cutscenes/cutscene-silver-wolf.jpg",
+      "colorHex": "#a855f7"
     }
   ]
 }

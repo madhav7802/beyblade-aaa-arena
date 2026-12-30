@@ -179,6 +179,43 @@ export function tryStartDataMove(
   return true;
 }
 
+function positionBehindFoeStrike(
+  actor: { x: number; z: number; vx: number; vz: number; r: number },
+  foe: { x: number; z: number; vx: number; vz: number; r: number },
+  arenaRadius: number,
+  flankSign: number,
+  strikeSpeed: number
+): { dirX: number; dirZ: number } {
+  const fSpd = Math.hypot(foe.vx, foe.vz);
+  const fdx = foe.x - actor.x;
+  const fdz = foe.z - actor.z;
+  const fDist = Math.hypot(fdx, fdz) || 1;
+  // Base forward vector of foe (direction foe faces/moves), so behind is -fwd
+  const fwdX = fSpd > 0.3 ? foe.vx / fSpd : fdx / fDist;
+  const fwdZ = fSpd > 0.3 ? foe.vz / fSpd : fdz / fDist;
+  const px = -fwdZ;
+  const pz = fwdX;
+  const behindDist = actor.r + foe.r + 0.38;
+  let bx = foe.x - fwdX * behindDist + px * flankSign * 0.45;
+  let bz = foe.z - fwdZ * behindDist + pz * flankSign * 0.45;
+  const maxSafeR = Math.max(2.0, arenaRadius * 0.84);
+  const br = Math.hypot(bx, bz);
+  if (br > maxSafeR) {
+    bx = (bx / br) * maxSafeR;
+    bz = (bz / br) * maxSafeR;
+  }
+  actor.x = bx;
+  actor.z = bz;
+  const sdx = foe.x - actor.x;
+  const sdz = foe.z - actor.z;
+  const sd = Math.hypot(sdx, sdz) || 1;
+  const dirX = sdx / sd;
+  const dirZ = sdz / sd;
+  actor.vx = dirX * strikeSpeed;
+  actor.vz = dirZ * strikeSpeed;
+  return { dirX, dirZ };
+}
+
 /**
  * Interrupt (Step 6): burst, ring out, or round end cancels the move cleanly.
  */
@@ -306,6 +343,16 @@ export function stepDataMove(
       } else if (mv.motion.kind === "roar_wave") {
         actor.vx *= 0.35;
         actor.vz *= 0.35;
+      } else if (mv.motion.kind === "moon_orbit") {
+        const tanX = -rt.dirZ;
+        const tanZ = rt.dirX;
+        const orbSpd = mv.motion.speed * 9.0;
+        actor.vx = tanX * orbSpd + rt.dirX * 2.2;
+        actor.vz = tanZ * orbSpd + rt.dirZ * 2.2;
+      } else if (mv.motion.kind === "pack_hunt") {
+        const res = positionBehindFoeStrike(actor, foe, arenaRadius, 1, mv.motion.speed * 10.6);
+        rt.dirX = res.dirX;
+        rt.dirZ = res.dirZ;
       }
 
       outEvents.push({
@@ -359,6 +406,55 @@ export function stepDataMove(
       const holdDamp = Math.max(0.2, 1 - 1.8 * dt);
       actor.vx *= holdDamp;
       actor.vz *= holdDamp;
+    } else if (mv.motion.kind === "moon_orbit") {
+      const dxo = foe.x - actor.x;
+      const dzo = foe.z - actor.z;
+      const dOrb = Math.hypot(dxo, dzo) || 1;
+      const rNx = dxo / dOrb;
+      const rNz = dzo / dOrb;
+      const tanX = -rNz;
+      const tanZ = rNx;
+      const desiredR = actor.r + foe.r + 0.14;
+      const radErr = dOrb - desiredR;
+      const orbSpd = mv.motion.speed * 8.6;
+      actor.vx = tanX * orbSpd + rNx * Math.max(-5.5, Math.min(7.5, radErr * 4.5));
+      actor.vz = tanZ * orbSpd + rNz * Math.max(-5.5, Math.min(7.5, radErr * 4.5));
+    } else if (mv.motion.kind === "pack_hunt") {
+      if (rt.dashStep === 1 && rt.phaseTimer <= (mv.active * 2) / 3) {
+        rt.dashStep = 2;
+        rt.hitApplied = false;
+        const res = positionBehindFoeStrike(actor, foe, arenaRadius, -1, mv.motion.speed * 11.0);
+        rt.dirX = res.dirX;
+        rt.dirZ = res.dirZ;
+        outEvents.push({
+          owner,
+          event: "active",
+          move: mv,
+          x: actor.x,
+          y: actor.y,
+          z: actor.z,
+          dirX: rt.dirX,
+          dirZ: rt.dirZ,
+          colorHex: mv.colorHex,
+        });
+      } else if (rt.dashStep === 2 && rt.phaseTimer <= mv.active / 3) {
+        rt.dashStep = 3;
+        rt.hitApplied = false;
+        const res = positionBehindFoeStrike(actor, foe, arenaRadius, 0, mv.motion.speed * 11.6);
+        rt.dirX = res.dirX;
+        rt.dirZ = res.dirZ;
+        outEvents.push({
+          owner,
+          event: "active",
+          move: mv,
+          x: actor.x,
+          y: actor.y,
+          z: actor.z,
+          dirX: rt.dirX,
+          dirZ: rt.dirZ,
+          colorHex: mv.colorHex,
+        });
+      }
     }
 
     // Active hit-box check (one hit per target per move/dash, on real contact only)

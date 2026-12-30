@@ -3302,6 +3302,40 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                       sSlot.growRate = 0;
                       sSlot.baseOpacity = 0.85;
                     }
+                  } else if (ev.move.fx.trail === "violet_arcs_mist") {
+                    const heading = Math.atan2(ev.dirZ, ev.dirX);
+                    for (let va = 0; va < 2; va++) {
+                      const arc = allocSlot(slashPool);
+                      arc.active = true;
+                      arc.mesh.visible = true;
+                      arc.mesh.position.set(ev.x, ev.y + 0.16 + va * 0.08, ev.z);
+                      arc.mesh.rotation.set(0.32 * (va === 0 ? 1 : -1), -heading + (va === 0 ? 0.45 : -0.45), 0);
+                      arc.mesh.scale.set(1.3, 1.1, 1.0);
+                      (arc.mesh.material as THREE.MeshBasicMaterial).color.setHex(va === 0 ? cHex : 0xe9d5ff);
+                      arc.vx = ev.dirX * 3.0;
+                      arc.vy = 0;
+                      arc.vz = ev.dirZ * 3.0;
+                      arc.life = 0;
+                      arc.maxLife = 0.30;
+                      arc.growRate = 1.8;
+                      arc.baseOpacity = 0.86;
+                    }
+                    for (let mi = 0; mi < 6; mi++) {
+                      const ang = (mi / 6) * Math.PI * 2 + 0.2;
+                      const mSlot = allocSlot(dustPool);
+                      mSlot.active = true;
+                      mSlot.mesh.visible = true;
+                      mSlot.mesh.position.set(ev.x + Math.cos(ang) * 0.42, ev.y + 0.18, ev.z + Math.sin(ang) * 0.42);
+                      mSlot.mesh.scale.setScalar(1.35);
+                      (mSlot.mesh.material as THREE.MeshBasicMaterial).color.setHex(mi % 2 === 0 ? 0x7c3aed : 0xc084fc);
+                      mSlot.vx = Math.cos(ang) * 2.2;
+                      mSlot.vy = 0.65 + (mi % 2) * 0.3;
+                      mSlot.vz = Math.sin(ang) * 2.2;
+                      mSlot.life = 0;
+                      mSlot.maxLife = 0.44;
+                      mSlot.growRate = 2.0;
+                      mSlot.baseOpacity = 0.46;
+                    }
                   }
                 } else if (ev.event === "impact") {
                   shakeIntensity = Math.max(shakeIntensity, reducedFlashRef.current ? 0.04 : 0.13);
@@ -3340,6 +3374,39 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                     gw.maxLife = 0.42;
                     gw.growRate = 12.5;
                     gw.baseOpacity = 0.82;
+                  } else if (ev.move.fx.impact === "violet_arcs_mist") {
+                    triggerScreenFlash("rgba(168,85,247,0.75)");
+                    const heading = Math.atan2(ev.dirZ, ev.dirX);
+                    const arc = allocSlot(slashPool);
+                    arc.active = true;
+                    arc.mesh.visible = true;
+                    arc.mesh.position.set(ev.x, ev.y + 0.16, ev.z);
+                    arc.mesh.rotation.set(0.4, -heading, 0);
+                    arc.mesh.scale.set(1.4, 1.2, 1.0);
+                    (arc.mesh.material as THREE.MeshBasicMaterial).color.setHex(cHex);
+                    arc.vx = 0;
+                    arc.vy = 0;
+                    arc.vz = 0;
+                    arc.life = 0;
+                    arc.maxLife = 0.30;
+                    arc.growRate = 2.2;
+                    arc.baseOpacity = 0.90;
+                    for (let mi = 0; mi < 4; mi++) {
+                      const ang = (mi / 4) * Math.PI * 2;
+                      const mSlot = allocSlot(dustPool);
+                      mSlot.active = true;
+                      mSlot.mesh.visible = true;
+                      mSlot.mesh.position.set(ev.x, ev.y + 0.18, ev.z);
+                      mSlot.mesh.scale.setScalar(1.3);
+                      (mSlot.mesh.material as THREE.MeshBasicMaterial).color.setHex(0xa855f7);
+                      mSlot.vx = Math.cos(ang) * 2.8;
+                      mSlot.vy = 0.8;
+                      mSlot.vz = Math.sin(ang) * 2.8;
+                      mSlot.life = 0;
+                      mSlot.maxLife = 0.40;
+                      mSlot.growRate = 1.9;
+                      mSlot.baseOpacity = 0.45;
+                    }
                   }
                   for (let sp = 0; sp < 14; sp++) {
                     const sSlot = allocSlot(sparkPool);
