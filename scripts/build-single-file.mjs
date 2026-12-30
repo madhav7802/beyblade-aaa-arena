@@ -22,23 +22,6 @@ const MIME_BY_EXT = {
   ".json": "application/json",
 };
 
-// Runtime assets used by the playable game (audio, blade/beast/arena GLBs, emblems, chips, cutscenes, refs)
-const ACTIVE_ASSET_PREFIXES = [
-  "/assets/audio/",
-  "/assets/blades/",
-  "/assets/cutscenes/",
-  "/assets/models/arena-",
-  "/assets/models/blade-",
-  "/assets/models/inferno-drake-beast.glb",
-  "/assets/models/aegis-leviathan-beast.glb",
-  "/assets/models/vortex-garuda-beast.glb",
-  "/assets/models/chronos-prism-beast.glb",
-  "/assets/models/raijin-fang-beast.glb",
-  "/assets/models/eclipse-scythe-beast.glb",
-  "/assets/models/vulcan-torq-beast.glb",
-  "/assets/models/ref-",
-];
-
 function walkFiles(dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
@@ -48,6 +31,7 @@ function walkFiles(dir, out = []) {
   return out;
 }
 
+// Embed every file inside public/assets/ so 100% of models, textures, cutscenes, refs, and audio travel together
 function collectInlineAssets() {
   const all = walkFiles(path.join(PUBLIC_DIR, "assets"));
   const map = {};
@@ -55,7 +39,6 @@ function collectInlineAssets() {
 
   for (const abs of all) {
     const rel = "/" + path.relative(PUBLIC_DIR, abs).replace(/\\/g, "/");
-    if (!ACTIVE_ASSET_PREFIXES.some((p) => rel.startsWith(p))) continue;
     const ext = path.extname(abs).toLowerCase();
     const mime = MIME_BY_EXT[ext] || "application/octet-stream";
     const buf = fs.readFileSync(abs);

@@ -138,6 +138,7 @@ function singleFileDownloadPlugin(): Plugin {
     ["/download/spirit-blade-game.html", "text/html; charset=utf-8"],
     ["/download/spirit-blade-game.mjs", "application/javascript; charset=utf-8"],
     ["/download/spirit-blade-single.zip", "application/zip"],
+    ["/download/spirit-blade-full-project.zip", "application/zip"],
   ]);
   const singleDir = path.resolve(__dirname, "dist-single");
 
