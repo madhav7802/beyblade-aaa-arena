@@ -609,6 +609,40 @@ export function buildStadiumMesh(stadium: StadiumConfig): BuiltStadium {
       group.add(blkGroup);
       mapBlocks.push({ group: blkGroup, bodyMat, hpFillMesh, hpFillMat });
     });
+
+    // Mapped X-Rails: curved glowing cyan speed rails along exact [fromRad, toRad] arcs
+    const railTubeMat = new THREE.MeshStandardMaterial({
+      color: 0x06b6d4,
+      emissive: 0x22d3ee,
+      emissiveIntensity: 0.92,
+      metalness: 0.35,
+      roughness: 0.25,
+    });
+    animatedLeds.push(railTubeMat);
+    const capStudGeo = new THREE.CylinderGeometry(0.11, 0.13, 0.10, 12);
+    loadedMap.rails.forEach((rail) => {
+      const span = Math.max(0.05, rail.toRad - rail.fromRad);
+      const steps = Math.max(10, Math.round((span * 180) / (Math.PI * 5)));
+      const pts: THREE.Vector3[] = [];
+      for (let s = 0; s <= steps; s++) {
+        const ang = rail.fromRad + (s / steps) * span;
+        const rx = rail.radius * Math.cos(ang);
+        const rz = -(rail.radius * Math.sin(ang));
+        const ry = getDishHeight(rx, rz, stadium) + 0.042;
+        pts.push(new THREE.Vector3(rx, ry, rz));
+      }
+      const curve = new THREE.CatmullRomCurve3(pts);
+      const tubeGeo = new THREE.TubeGeometry(curve, steps, 0.068, 8, false);
+      const railMesh = new THREE.Mesh(tubeGeo, railTubeMat);
+      railMesh.receiveShadow = true;
+      group.add(railMesh);
+
+      for (const endPt of [pts[0], pts[pts.length - 1]]) {
+        const stud = new THREE.Mesh(capStudGeo, railTubeMat);
+        stud.position.set(endPt.x, endPt.y + 0.015, endPt.z);
+        group.add(stud);
+      }
+    });
   }
 
   // === 3B. ARENA-TYPE DISTINCT 3D ARCHITECTURE ===

@@ -26,7 +26,7 @@ import {
 } from "@/config/blades/types";
 import { BATTLE_CONFIG } from "@/engine/battleConfig";
 import { ClashState, resolveClash, updateTilt } from "@/engine/clash.mjs";
-import { loadArenaMap, loadRailRingMap } from "@/engine/mapLoader";
+import { LoadedArenaRail, loadArenaMap } from "@/engine/mapLoader";
 
 export type { ActionDirectionVariant, MovementPatternType, TopActionState, TopActionType };
 
@@ -201,6 +201,11 @@ export interface BladeState {
   zigzagCrossTriggered: boolean;
   railDashTimer: number;
   railDashDir: number;
+  attachedRailIdx: number | null;
+  attachedRailDir: 1 | -1;
+  attachedRailDeg: number;
+  railReleaseCooldown: number;
+  railSpeedStored: number;
 
   ringOut: boolean;
   bursted: boolean;
@@ -226,6 +231,7 @@ export interface ArenaSimulation {
   p2: BladeState;
   clashState: ClashState;
   mapBlocks: ArenaBlockState[];
+  mapRails: LoadedArenaRail[];
   elapsed: number;
   lastAwakeningTime: number;
   lastStrongClashTime: number;
@@ -347,6 +353,7 @@ export function createInitialSimulation(
         p2Cooldown: 0,
       }))
     : [];
+  const mapRails: LoadedArenaRail[] = mapSpec ? mapSpec.rails : [];
 
   const initBlade = (
     id: "p1" | "p2",
@@ -446,6 +453,11 @@ export function createInitialSimulation(
       zigzagCrossTriggered: false,
       railDashTimer: 0,
       railDashDir: 1,
+      attachedRailIdx: null,
+      attachedRailDir: 1,
+      attachedRailDeg: 0,
+      railReleaseCooldown: 0,
+      railSpeedStored: 0,
       ringOut: false,
       bursted: false,
       aiAnglePhase: id === "p1" ? 0 : Math.PI,
@@ -460,6 +472,7 @@ export function createInitialSimulation(
     p2: initBlade("p2", p2Build, p2Stats, p2Launch, 1),
     clashState: {},
     mapBlocks,
+    mapRails,
     elapsed: 0,
     lastAwakeningTime: -999,
     lastStrongClashTime: -999,
@@ -1503,16 +1516,109 @@ export function stepSimulation(
     }
 
     const maxLinearSpeed = isAwakened ? activeCfg.awakening.maxLinearSpeed : 16.5;
-    if (speed > maxLinearSpeed) {
+    if (speed > maxLinearSpeed && b.attachedRailIdx === null) {
       b.vx = (b.vx / speed) * maxLinearSpeed;
       b.vz = (b.vz / speed) * maxLinearSpeed;
     }
 
+    // 6B. Map Rail Riding (Attach within 0.04R moving roughly along it; +30% speed; dash or rail end releases)
+    b.railReleaseCooldown = Math.max(0, b.railReleaseCooldown - dt);
+    let rodeMapRailThisStep = false;
+    if (sim.mapRails.length > 0) {
+      const canRideState =
+        onFloor &&
+        b.state !== "stunned" &&
+        b.activeAction !== "dash" &&
+        b.activeAction !== "dodge" &&
+        b.activeAction !== "zigzag_blitz" &&
+        b.activeAction !== "special" &&
+        b.activeAction !== "signature_art" &&
+        !b.meteorDiveActive;
+
+      if (b.attachedRailIdx !== null && !canRideState) {
+        b.attachedRailIdx = null;
+        b.railReleaseCooldown = 0.28;
+      }
+
+      if (b.attachedRailIdx === null && b.railReleaseCooldown <= 0 && canRideState) {
+        const curR = Math.hypot(b.x, b.z);
+        const curSpd = Math.hypot(b.vx, b.vz);
+        if (curR > 0.25 && curSpd >= 2.0) {
+          // 0 deg is +x, CCW with z = -y -> CCW tangent vector is (z/r, -x/r)
+          const ccwTx = b.z / curR;
+          const ccwTz = -b.x / curR;
+          const align = (b.vx * ccwTx + b.vz * ccwTz) / curSpd;
+          if (Math.abs(align) >= 0.55) {
+            let deg = (Math.atan2(-b.z, b.x) * 180) / Math.PI;
+            if (deg < 0) deg += 360;
+            const attachBand = 0.04 * sim.stadium.dishRadius;
+            for (let ri = 0; ri < sim.mapRails.length; ri++) {
+              const rail = sim.mapRails[ri];
+              if (Math.abs(curR - rail.radius) > attachBand) continue;
+              let matchedDeg: number | null = null;
+              if (deg >= rail.fromDeg && deg <= rail.toDeg) matchedDeg = deg;
+              else if (deg + 360 >= rail.fromDeg && deg + 360 <= rail.toDeg) matchedDeg = deg + 360;
+              else if (deg - 360 >= rail.fromDeg && deg - 360 <= rail.toDeg) matchedDeg = deg - 360;
+              if (matchedDeg !== null) {
+                b.attachedRailIdx = ri;
+                b.attachedRailDir = align >= 0 ? 1 : -1;
+                b.attachedRailDeg = matchedDeg;
+                b.railSpeedStored = Math.min(22.0, curSpd * 1.3);
+                b.railDashTimer = Math.max(b.railDashTimer, 0.2);
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      if (b.attachedRailIdx !== null) {
+        const rail = sim.mapRails[b.attachedRailIdx];
+        if (!rail) {
+          b.attachedRailIdx = null;
+        } else {
+          const degPerSec = ((b.attachedRailDir * b.railSpeedStored) / Math.max(0.4, rail.radius)) * (180 / Math.PI);
+          b.attachedRailDeg += degPerSec * dt;
+          b.spirit = Math.min(100, b.spirit + 16 * dt * b.stats.ultimateChargeRate);
+          b.railDashTimer = Math.max(b.railDashTimer, 0.14);
+
+          const reachedEnd =
+            (b.attachedRailDir > 0 && b.attachedRailDeg >= rail.toDeg) ||
+            (b.attachedRailDir < 0 && b.attachedRailDeg <= rail.fromDeg);
+          const finalDeg = reachedEnd
+            ? b.attachedRailDir > 0
+              ? rail.toDeg
+              : rail.fromDeg
+            : b.attachedRailDeg;
+          const finalRad = (finalDeg * Math.PI) / 180;
+          const rx = rail.radius * Math.cos(finalRad);
+          const rz = -(rail.radius * Math.sin(finalRad));
+          const ccwTx = Math.sin(finalRad) * -1;
+          const ccwTz = -Math.cos(finalRad);
+
+          b.x = rx;
+          b.z = rz;
+          b.y = getDishHeight(rx, rz, sim.stadium);
+          b.vy = 0;
+          b.vx = ccwTx * b.attachedRailDir * b.railSpeedStored;
+          b.vz = ccwTz * b.attachedRailDir * b.railSpeedStored;
+          rodeMapRailThisStep = true;
+
+          if (reachedEnd) {
+            b.attachedRailIdx = null;
+            b.railReleaseCooldown = 0.28;
+          }
+        }
+      }
+    }
+
     // Kinematics & Meteor Dive Crater Impact!
-    b.x += b.vx * dt;
-    b.z += b.vz * dt;
-    b.vy -= GRAVITY * dt;
-    b.y += b.vy * dt;
+    if (!rodeMapRailThisStep) {
+      b.x += b.vx * dt;
+      b.z += b.vz * dt;
+      b.vy -= GRAVITY * dt;
+      b.y += b.vy * dt;
+    }
 
     const newGroundY = getDishHeight(b.x, b.z, sim.stadium);
     if (b.y < newGroundY) {
@@ -1787,6 +1893,14 @@ export function stepSimulation(
     if (hitSpeed > 0) {
       b1.railDashTimer = 0;
       b2.railDashTimer = 0;
+      if (b1.attachedRailIdx !== null) {
+        b1.attachedRailIdx = null;
+        b1.railReleaseCooldown = 0.25;
+      }
+      if (b2.attachedRailIdx !== null) {
+        b2.attachedRailIdx = null;
+        b2.railReleaseCooldown = 0.25;
+      }
       const cx = (b1.x + b2.x) * 0.5;
       const cy = (b1.y + b2.y) * 0.5 + 0.15;
       const cz = (b1.z + b2.z) * 0.5;
