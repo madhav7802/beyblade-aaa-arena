@@ -1056,6 +1056,21 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     awakenStrikeOrb.visible = false;
     scene.add(awakenStrikeOrb);
 
+    // Pooled 3D meshes synced to cannon-es rigid-body debris shards & burst top parts
+    const physDebrisGeo = new THREE.BoxGeometry(0.65, 0.32, 0.65);
+    const physDebrisMeshes: THREE.Mesh[] = Array.from({ length: 20 }, () => {
+      const m = new THREE.Mesh(
+        physDebrisGeo,
+        new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.45, metalness: 0.45 })
+      );
+      m.visible = false;
+      m.castShadow = true;
+      scene.add(m);
+      return m;
+    });
+    awakenStrikeOrb.visible = false;
+    scene.add(awakenStrikeOrb);
+
     // Volumetric 3D Tapered Ribbon Energy Trails (Zero-allocation vertex buffer updates + silky feathered edges)
     const TRAIL_SEGMENTS = 26;
     const createRibbonTrail = (hex: string, initialOpacity = 0.24) => {
@@ -1823,9 +1838,13 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     let awakenSeq: AwakeningSequenceState | null = null;
     const awakenQueue: Array<"p1" | "p2"> = [];
 
-    const beginAwakeningSequence = (who: "p1" | "p2", simState: ArenaSimulation) => {
+    const beginAwakeningSequence = (
+      who: "p1" | "p2",
+      simState: ArenaSimulation,
+      ultMoveBanner?: { name: string; cost: number; banner?: string; colorHex: string }
+    ) => {
       const nowAwkMs = performance.now();
-      if ((awakenSeq && awakenSeq.active) || nowAwkMs - lastAwakeningWallMs < 5000) {
+      if ((awakenSeq && awakenSeq.active) || (!ultMoveBanner && nowAwkMs - lastAwakeningWallMs < 5000)) {
         if ((!awakenSeq || awakenSeq.owner !== who) && !awakenQueue.includes(who)) {
           awakenQueue.push(who);
         }
@@ -1877,24 +1896,27 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       );
       announceCutsceneRef.current({
         owner: who,
-        badgeLabel: who === "p1" ? "P1 AWAKENING" : "ENEMY AWAKENING",
+        badgeLabel: who === "p1" ? "P1 BEAST AWAKENING" : "ENEMY BEAST AWAKENING",
         ownerName: ownerLabel,
-        bladeName: ownerLabel.toUpperCase().includes("VULCAN") ? "Vulcan Torq" : activeLayer.name,
+        bladeName: activeBlade.build.name || (ownerLabel.toUpperCase().includes("VULCAN") ? "Vulcan Torq" : activeLayer.name),
         elementLabel: ownerLabel.toUpperCase().includes("VULCAN")
           ? "MOLTEN FORGE"
           : activeLayer.elementLabel ?? activeLayer.subtitle,
-        specialName: ownerLabel.toUpperCase().includes("VULCAN")
+        specialName: ultMoveBanner
+          ? ultMoveBanner.name.toUpperCase()
+          : ownerLabel.toUpperCase().includes("VULCAN")
           ? "MOLTEN FORGE ERUPTION"
           : activeLayer.specialName,
-        abilityName: activeLayer.awakeningAbilityName,
+        abilityName: ultMoveBanner ? `${ultMoveBanner.cost} SPIRIT` : activeLayer.awakeningAbilityName,
         abilityDesc: activeLayer.awakeningAbilityDesc,
-        image: activeLayer.cutsceneImage,
-        accentColor: ownerLabel.toUpperCase().includes("VULCAN")
+        image: ultMoveBanner?.banner ?? activeLayer.cutsceneImage,
+        accentColor: ultMoveBanner?.colorHex ?? (ownerLabel.toUpperCase().includes("VULCAN")
           ? "#f97316"
-          : activeLayer.emissiveColor,
-        durationMs: BATTLE_CONFIG.hud.bannerDurationMs,
+          : activeLayer.emissiveColor),
+        durationMs: Math.max(1400, BATTLE_CONFIG.hud.bannerDurationMs),
+        exactDuration: true,
         priority: true,
-        priorityDurationMs: BATTLE_CONFIG.hud.bannerDurationMs,
+        priorityDurationMs: 1400,
       });
       triggerSpeedLines(650);
     };
@@ -3032,8 +3054,10 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               theme.emissiveHex,
               theme.secondaryHex
             );
-            setCutscene(null);
-            cutscenePriorityUntilRef.current = 0;
+            if (performance.now() >= cutscenePriorityUntilRef.current) {
+              setCutscene(null);
+              cutscenePriorityUntilRef.current = 0;
+            }
             setCanSkipAwakening(false);
             hasViewedAwakeningRef.current = true;
             rimCyan.color.setHex(0x38bdf8);
@@ -3737,28 +3761,10 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               const uEv = stepOut.ultCutsceneEvent;
               if (uEv.stage === "start") {
                 const uActor = uEv.owner === "p1" ? sim.p1 : sim.p2;
-                const uLayer = getLayerById(uActor.build.layerId);
-                soundEngine.playAwakening();
-                triggerSpeedLines(420);
+                triggerSpeedLines(550);
                 triggerScreenFlash(uEv.move.colorHex);
-                spawnElementalBurst(uActor.x, uActor.y, uActor.z, uActor.build.layerId);
-                announceCutsceneRef.current({
-                  owner: uEv.owner,
-                  badgeLabel: `${uEv.owner === "p1" ? "PLAYER 1" : "ENEMY"} · ULT ART`,
-                  ownerName: uEv.owner === "p1" ? p1NameRef.current : p2NameRef.current,
-                  bladeName: uActor.build.name || uLayer.name,
-                  elementLabel: uLayer.elementLabel ?? uLayer.subtitle,
-                  specialName: uEv.move.name.toUpperCase(),
-                  abilityName: `${uEv.move.cost} SPIRIT`,
-                  abilityDesc: uEv.move.fx.trail.replace(/_/g, " ").toUpperCase(),
-                  image: uEv.move.banner ?? "",
-                  accentColor: uEv.move.colorHex,
-                  durationMs: 1200,
-                  exactDuration: true,
-                  priority: true,
-                  priorityDurationMs: 1200,
-                });
-              } else if (uEv.stage === "end") {
+                beginAwakeningSequence(uEv.owner, sim, uEv.move);
+              } else if (uEv.stage === "end" && !(awakenSeq && awakenSeq.active)) {
                 rimCyan.color.setHex(0x38bdf8);
                 rimCool.color.setHex(0x94a3b8);
                 summonCircle.update(now * 0.001, 0, 0, 0);
@@ -4530,6 +4536,28 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           sc.baseOpacity * (1 - sc.life / sc.maxLife)
         );
       }
+      // Sync cannon-es 3D rigid-body shatter fragments & burst parts
+      const physDebris = sim.physicsWorld.debris;
+      for (let i = 0; i < physDebrisMeshes.length; i++) {
+        const mesh = physDebrisMeshes[i];
+        const d = physDebris[i];
+        if (!d) {
+          mesh.visible = false;
+        } else {
+          mesh.visible = true;
+          mesh.position.set(d.body.position.x, d.body.position.y, d.body.position.z);
+          mesh.quaternion.set(
+            d.body.quaternion.x,
+            d.body.quaternion.y,
+            d.body.quaternion.z,
+            d.body.quaternion.w
+          );
+          const sc = d.kind === "layer" ? 1.35 : d.kind === "disc" ? 1.05 : 0.72;
+          mesh.scale.setScalar(sc);
+          (mesh.material as THREE.MeshStandardMaterial).color.setHex(d.colorHex);
+        }
+      }
+
       for (let i = 0; i < debrisPool.length; i++) {
         const db = debrisPool[i];
         if (!db.active) continue;
@@ -5510,6 +5538,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       awakenPillarGeo.dispose();
       awakenPillarMat.dispose();
       awakenStrikeOrbMat.dispose();
+      physDebrisGeo.dispose();
+      physDebrisMeshes.forEach((m) => (m.material as THREE.Material).dispose());
       afterimagePass.dispose();
       ue5GradePass.dispose();
       soundEngine.setPaused(false);

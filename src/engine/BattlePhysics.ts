@@ -26,6 +26,7 @@ import {
 } from "@/config/blades/types";
 import { BATTLE_CONFIG } from "@/engine/battleConfig";
 import { ClashState, resolveClash, updateTilt } from "@/engine/clash.mjs";
+import { PhysicsEngineWorld } from "@/engine/PhysicsEngineWorld";
 import { LoadedArenaRail, loadArenaMap } from "@/engine/mapLoader";
 import {
   createInitialDataMoveRuntime,
@@ -247,6 +248,7 @@ export interface ArenaSimulation {
   p1: BladeState;
   p2: BladeState;
   clashState: ClashState;
+  physicsWorld: PhysicsEngineWorld;
   mapBlocks: ArenaBlockState[];
   mapRails: LoadedArenaRail[];
   elapsed: number;
@@ -499,11 +501,21 @@ export function createInitialSimulation(
     };
   };
 
+  const physicsWorld = new PhysicsEngineWorld(
+    stadium.dishRadius,
+    p1Stats.totalMassGrams,
+    p2Stats.totalMassGrams,
+    BLADE_COLLISION_RADIUS,
+    mapSpec?.pillars ?? [],
+    mapSpec?.blocks ?? []
+  );
+
   return {
     stadium,
     p1: initBlade("p1", p1Build, p1Stats, p1Launch, -1),
     p2: initBlade("p2", p2Build, p2Stats, p2Launch, 1),
     clashState: {},
+    physicsWorld,
     mapBlocks,
     mapRails,
     elapsed: 0,
@@ -1279,6 +1291,7 @@ export function stepSimulation(
       if (execAction === "special" && dataUlt) {
         // One ULT at a time; if both press, the first wins and the other keeps its meter
         if (!sim.ultCutscene && tryStartDataMove(b.id, b.dataMove, dataUlt, b, foe, moveTimelineEvents)) {
+          b.specialBuffTimer = activeCfg.actions.special.auraDurationSec;
           sim.ultCutscene = { owner: b.id, remaining: 1.2, move: dataUlt };
           sim.specialsUsed += 1;
           sim.lastAwakeningTime = sim.elapsed;
@@ -1933,6 +1946,9 @@ export function stepSimulation(
             (b.state === "active" || b.railDashTimer > 0);
           const dmg = isDashHit ? 2 : 1;
           blk.hp = Math.max(0, blk.hp - dmg);
+          if (blk.hp <= 0) {
+            sim.physicsWorld.destroyBlock(blk.index, blk.x, blkBaseY, blk.z);
+          }
           blockHits.push({
             index: blk.index,
             x: blk.x,
@@ -2370,6 +2386,25 @@ export function stepSimulation(
         if (b2.burstHp <= 0) { b2.bursted = true; b2.vy = 5.4; isBurst = true; }
       }
 
+      if (b1.bursted && !sim.finished) {
+        sim.physicsWorld.spawnBurstParts(
+          b1.x,
+          b1.y,
+          b1.z,
+          parseInt(getLayerById(b1.build.layerId).primaryColor.replace("#", ""), 16) || 0x38bdf8,
+          parseInt(getLayerById(b1.build.layerId).emissiveColor.replace("#", ""), 16) || 0xfacc15
+        );
+      }
+      if (b2.bursted && !sim.finished) {
+        sim.physicsWorld.spawnBurstParts(
+          b2.x,
+          b2.y,
+          b2.z,
+          parseInt(getLayerById(b2.build.layerId).primaryColor.replace("#", ""), 16) || 0xf43f5e,
+          parseInt(getLayerById(b2.build.layerId).emissiveColor.replace("#", ""), 16) || 0xfacc15
+        );
+      }
+
       const impactForceNorm = Math.min(1.6, impactEnergy / 9.2);
       const isHeavyHit = impactForceNorm >= BATTLE_CONFIG.heavyHit.impactForceThreshold || hitSpeed >= 4.4;
       const isStrongClash = !isBurst && (impactForceNorm >= BATTLE_CONFIG.clashCinematic.strongImpactThreshold || hitSpeed >= 5.8);
@@ -2478,6 +2513,13 @@ export function stepSimulation(
     sim.p1.rpm = Math.max(sim.p1.rpm, preStepRpm1);
     sim.p2.rpm = Math.max(sim.p2.rpm, preStepRpm2);
   }
+
+  // Step integrated cannon-es 3D rigid-body world (debris shards, burst parts & rigid obstacles)
+  sim.physicsWorld.syncAndStep(
+    dt,
+    { x: b1.x, y: b1.y, z: b1.z, vx: b1.vx, vy: b1.vy, vz: b1.vz, rpm: b1.rpm, spinDir: b1.build.spinDirection, tilt: b1.tilt },
+    { x: b2.x, y: b2.y, z: b2.z, vx: b2.vx, vy: b2.vy, vz: b2.vz, rpm: b2.rpm, spinDir: b2.build.spinDirection, tilt: b2.tilt }
+  );
 
   // 10. Win / Finish evaluation
   if (!options?.unlimitedPractice) {

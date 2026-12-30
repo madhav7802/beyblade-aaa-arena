@@ -10,6 +10,7 @@
     "pvp": "node server/pvp-server.mjs"
   },
   "dependencies": {
+    "cannon-es": "^0.20.0",
     "lucide-react": "^1.96.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
