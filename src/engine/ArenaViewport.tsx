@@ -131,6 +131,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
   const mountRef = useRef<HTMLDivElement | null>(null);
   const p1TagRef = useRef<HTMLDivElement | null>(null);
   const p2TagRef = useRef<HTMLDivElement | null>(null);
+  const p2TagLabelRef = useRef<HTMLSpanElement | null>(null);
+  const p2TagArrowRef = useRef<HTMLDivElement | null>(null);
   const p1MoveTagRef = useRef<HTMLSpanElement | null>(null);
   const p2MoveTagRef = useRef<HTMLSpanElement | null>(null);
   const critTagRef = useRef<HTMLDivElement | null>(null);
@@ -727,9 +729,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x02040a);
-    scene.fog = new THREE.FogExp2(0x02050c, 0.011);
+    scene.fog = new THREE.FogExp2(0x02050c, 0.0042);
 
-    const camera = new THREE.PerspectiveCamera(46, width / height, 0.1, 140);
+    const camera = new THREE.PerspectiveCamera(60, width / height, 0.1, 450);
     camera.position.set(0, 7.2, 10.8);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
@@ -816,35 +818,37 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const hemi = new THREE.HemisphereLight(0x8fa8c8, 0x060a14, 0.48);
     scene.add(hemi);
 
+    const shadowHalf = Math.max(18, stadium.dishRadius * 1.18);
     const keyLight = new THREE.DirectionalLight(0xfff5e4, 2.15);
-    keyLight.position.set(6.5, 18.5, 8.5);
+    keyLight.position.set(shadowHalf * 0.42, shadowHalf * 1.15, shadowHalf * 0.48);
     keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(1024, 1024);
+    keyLight.shadow.mapSize.set(2048, 2048);
     keyLight.shadow.radius = 2.8;
     keyLight.shadow.camera.near = 2;
-    keyLight.shadow.camera.far = 40;
-    keyLight.shadow.camera.left = -11.5;
-    keyLight.shadow.camera.right = 11.5;
-    keyLight.shadow.camera.top = 11.5;
-    keyLight.shadow.camera.bottom = -11.5;
+    keyLight.shadow.camera.far = shadowHalf * 3.2;
+    keyLight.shadow.camera.left = -shadowHalf;
+    keyLight.shadow.camera.right = shadowHalf;
+    keyLight.shadow.camera.top = shadowHalf;
+    keyLight.shadow.camera.bottom = -shadowHalf;
     keyLight.shadow.bias = -0.0018;
     keyLight.shadow.normalBias = 0.04;
     scene.add(keyLight);
 
-    const topFillLight = new THREE.PointLight(0xeef6ff, 1.25, 18);
-    topFillLight.position.set(0, 6.2, 0);
+    const lightSpan = Math.max(24, stadium.dishRadius * 2.4);
+    const topFillLight = new THREE.PointLight(0xeef6ff, 1.35, lightSpan);
+    topFillLight.position.set(0, Math.max(8.5, stadium.dishRadius * 0.42), 0);
     scene.add(topFillLight);
 
-    const rimCyan = new THREE.PointLight(0x38bdf8, 0.92, 34);
-    rimCyan.position.set(-10.5, 5.5, -7);
+    const rimCyan = new THREE.PointLight(0x38bdf8, 1.05, lightSpan * 1.15);
+    rimCyan.position.set(-stadium.dishRadius * 1.1, Math.max(6.5, stadium.dishRadius * 0.34), -stadium.dishRadius * 0.72);
     scene.add(rimCyan);
 
-    const rimCool = new THREE.PointLight(0xfb923c, 0.72, 32);
-    rimCool.position.set(10.5, 5.2, 7.5);
+    const rimCool = new THREE.PointLight(0xfb923c, 0.85, lightSpan * 1.15);
+    rimCool.position.set(stadium.dishRadius * 1.1, Math.max(6.2, stadium.dishRadius * 0.32), stadium.dishRadius * 0.75);
     scene.add(rimCool);
 
-    const redStrobeLight = new THREE.PointLight(0xef4444, 0, 32);
-    redStrobeLight.position.set(0, 9.0, 0);
+    const redStrobeLight = new THREE.PointLight(0xef4444, 0, lightSpan * 1.15);
+    redStrobeLight.position.set(0, Math.max(10.0, stadium.dishRadius * 0.52), 0);
     scene.add(redStrobeLight);
 
     // Stadium & Larger High-Contrast Blades
@@ -4698,18 +4702,15 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           chaseDirX /= cLen;
           chaseDirZ /= cLen;
 
-          const baseChaseDist = Math.max(
-            minSafe + (isLowMode ? 0.85 : 1.35),
-            Math.min(stadium.dishRadius * 1.48, 3.85 + sepBlades * 0.36 + easedDash * 0.95)
-          ) * zoomMult;
-          const chaseHeight =
-            (isLowMode ? 1.55 : 2.18) +
-            Math.min(1.1, sepBlades * 0.08) +
-            easedDash * 0.36;
+          // Spec Scale: Chase camera = 5 W behind, 2.2 W up, ~60 deg vertical view
+          const topWidthW = BLADE_COLLISION_RADIUS * 2;
+          const baseChaseDist = (isLowMode ? 4.4 : 5.0) * topWidthW * zoomMult;
+          const p1DishY = getDishHeight(sim.p1.x, sim.p1.z, stadium);
+          const chaseUpHeight = (isLowMode ? 1.85 : 2.2) * topWidthW;
 
           camPosTarget.set(
             sim.p1.x - chaseDirX * baseChaseDist,
-            Math.max(sim.p1.y + (isLowMode ? 1.35 : 1.85), stadium.bowlDepth + chaseHeight),
+            Math.max(sim.p1.y + chaseUpHeight, p1DishY + chaseUpHeight),
             sim.p1.z - chaseDirZ * baseChaseDist
           );
           // When trailing near the outer perimeter, glide along the interior rail wall so the stadium rim never clips in front of the player's blade
@@ -4734,12 +4735,12 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             }
           }
           lookTarget.set(
-            sim.p1.x * 0.36 + sim.p2.x * 0.64,
+            sim.p1.x * 0.45 + sim.p2.x * 0.55,
             Math.max(0.32, midY * 0.68 + 0.34),
-            sim.p1.z * 0.36 + sim.p2.z * 0.64
+            sim.p1.z * 0.45 + sim.p2.z * 0.55
           );
           desiredTilt = easedDash * 0.028 * Math.sign(chaseDirX * velDirZ - chaseDirZ * velDirX);
-          targetFov = (isLowMode ? 53 : 50) + easedDash * 5.0 + (peakVel > 8.0 || clashPulse > 0.25 ? 2.0 : 0);
+          targetFov = (isLowMode ? 62 : 60) + easedDash * 4.0 + (peakVel > 12.0 || clashPulse > 0.25 ? 2.0 : 0);
         }
       }
 
@@ -4897,8 +4898,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       };
       enforceSafeCamDist(camPosTarget);
 
-      // Step 2 Rival Screen-Safe Pull-Back: if rival or player is off-screen or near edge, ease camera smoothly back
-      if (!sim.p1.ringOut && !sim.p2.ringOut && cameraModeRef.current !== "top") {
+      // Keep nearby duels framed while leaving far/off-screen rivals to the Rival Marker
+      if (!sim.p1.ringOut && !sim.p2.ringOut && cameraModeRef.current !== "top" && sepBlades < 14.5) {
         const aspect = Math.max(0.8, camera.aspect || 1.6);
         const halfFovV = THREE.MathUtils.degToRad(Math.max(camera.fov, targetFov)) * 0.5;
         const tanV = Math.tan(halfFovV);
@@ -4928,7 +4929,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           const hOff = Math.abs(dx * rx + dz * rz) + BLADE_COLLISION_RADIUS * 1.45;
           const vOff = Math.abs(dx * ux + dy * uy + dz * uz) + 0.52;
           if (depth <= 1.65) {
-            maxPullRatio = Math.max(maxPullRatio, 1.55);
+            maxPullRatio = Math.max(maxPullRatio, 1.4);
           } else {
             const needH = hOff / Math.max(0.15, tanH * 0.80 * depth);
             const needV = vOff / Math.max(0.15, tanV * 0.78 * depth);
@@ -4936,11 +4937,11 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           }
         }
         if (maxPullRatio > 1.01) {
-          const clampedPull = Math.min(2.65, maxPullRatio);
+          const clampedPull = Math.min(1.55, maxPullRatio);
           camPosTarget.x = lookTarget.x - vFwdX * clampedPull;
           camPosTarget.y = Math.max(camPosTarget.y, lookTarget.y - vFwdY * clampedPull);
           camPosTarget.z = lookTarget.z - vFwdZ * clampedPull;
-          targetFov = Math.min(62, targetFov + (clampedPull - 1.0) * 11);
+          targetFov = Math.min(64, targetFov + (clampedPull - 1.0) * 8);
           enforceSafeCamDist(camPosTarget);
         }
       }
@@ -4987,7 +4988,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       }
       camera.updateMatrixWorld();
 
-      // GPU-composited floating overhead YOU / ENEMY badges (zero layout reflow!)
+      // GPU-composited floating overhead YOU / ENEMY badges (clamps off-screen / far rival cleanly!)
       const { w: vpW, h: vpH } = containerSizeRef.current;
       const projectTag = (el: HTMLDivElement | null, state: ArenaSimulation["p1"], yOffset = 0.98) => {
         if (!el) return;
@@ -5007,7 +5008,52 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         el.style.transform = `translate3d(${xPx.toFixed(1)}px, ${yPx.toFixed(1)}px, 0) translate(-50%, -100%)`;
       };
       projectTag(p1TagRef.current, sim.p1, 1.85);
-      projectTag(p2TagRef.current, sim.p2, 0.98);
+      if (p2TagRef.current) {
+        if (sim.p2.ringOut || sim.p2.bursted) {
+          p2TagRef.current.style.opacity = "0";
+        } else {
+          projVec.set(sim.p2.x, sim.p2.y + 0.98, sim.p2.z);
+          projVec.project(camera);
+          const behind = projVec.z > 1;
+          const rawNdcX = behind ? -projVec.x : projVec.x;
+          const rawNdcY = behind ? -Math.abs(projVec.y || 0.7) : projVec.y;
+          const rawX = (rawNdcX * 0.5 + 0.5) * vpW;
+          const rawY = (-rawNdcY * 0.5 + 0.5) * vpH;
+          const padX = 68;
+          const padTop = 76;
+          const padBot = 54;
+          const offScreen =
+            behind || rawX < padX || rawX > vpW - padX || rawY < padTop || rawY > vpH - padBot;
+          const clampedX = Math.max(padX, Math.min(vpW - padX, rawX));
+          const clampedY = Math.max(padTop, Math.min(vpH - padBot, rawY));
+          p2TagRef.current.style.opacity = "1";
+          p2TagRef.current.style.transform = `translate3d(${clampedX.toFixed(1)}px, ${clampedY.toFixed(1)}px, 0) translate(-50%, ${offScreen ? "-50%" : "-100%"})`;
+          const distM = Math.round(Math.hypot(sim.p2.x - sim.p1.x, sim.p2.z - sim.p1.z));
+          const prefix = p2ModeRef.current === "local_p2" ? "P2" : "ENEMY";
+          const arrowDir = offScreen
+            ? rawX < padX
+              ? "◀ "
+              : rawX > vpW - padX
+              ? " ▶"
+              : rawY < padTop
+              ? "▲ "
+              : "▼ "
+            : "";
+          const labelTxt = offScreen
+            ? rawX > vpW - padX
+              ? `${prefix} · ${distM}m${arrowDir}`
+              : `${arrowDir}${prefix} · ${distM}m`
+            : distM >= 12
+            ? `${prefix} · ${p2NameRef.current} (${distM}m)`
+            : `${prefix} · ${p2NameRef.current}`;
+          if (p2TagLabelRef.current && p2TagLabelRef.current.textContent !== labelTxt) {
+            p2TagLabelRef.current.textContent = labelTxt;
+          }
+          if (p2TagArrowRef.current) {
+            p2TagArrowRef.current.style.display = offScreen ? "none" : "block";
+          }
+        }
+      }
       const syncMoveTag = (
         el: HTMLSpanElement | null,
         label: string,
@@ -5501,18 +5547,18 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
 
       <div
         ref={p2TagRef}
-        className="pointer-events-none absolute left-0 top-0 will-change-transform flex flex-col items-center"
+        className="pointer-events-none absolute left-0 top-0 z-20 will-change-transform flex flex-col items-center"
         style={{ transform: "translate3d(620px, 260px, 0) translate(-50%, -100%)" }}
       >
-        <div className="px-2 py-0.5 -skew-x-6 bg-rose-600 text-white font-display font-black text-[10px] tracking-wider uppercase shadow-[0_0_10px_rgba(244,63,94,0.65)] border border-white/40 whitespace-nowrap">
-          <span className="inline-block skew-x-6">{p2Mode === "local_p2" ? "P2" : "ENEMY"} · {p2Name}</span>
+        <div className="px-2 py-0.5 -skew-x-6 bg-rose-600 text-white font-display font-black text-[10px] tracking-wider uppercase shadow-[0_0_12px_rgba(244,63,94,0.8)] border border-white/50 whitespace-nowrap">
+          <span ref={p2TagLabelRef} className="inline-block skew-x-6">{p2Mode === "local_p2" ? "P2" : "ENEMY"} · {p2Name}</span>
         </div>
         <span
           ref={p2MoveTagRef}
           style={{ display: "none" }}
           className="mt-0.5 px-2 py-0.5 rounded bg-slate-950/92 border font-mono-tech font-extrabold text-[10px] uppercase tracking-wider whitespace-nowrap transition-none"
         />
-        <div className="w-0 h-0 border-l-[5px] border-r-[5px] border-t-[6px] border-l-transparent border-r-transparent border-t-rose-500" />
+        <div ref={p2TagArrowRef} className="w-0 h-0 border-l-[5px] border-r-[5px] border-t-[6px] border-l-transparent border-r-transparent border-t-rose-500" />
       </div>
 
       {/* Strong-Hit CRITICAL Floating Callout */}

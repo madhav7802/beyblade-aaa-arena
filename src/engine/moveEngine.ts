@@ -550,10 +550,12 @@ export function stepDataMove(
       const hdx = foe.x - actor.x;
       const hdz = foe.z - actor.z;
       const dist = Math.hypot(hdx, hdz);
+      const topWidthW = actor.r * 2;
+      const specHitRadius = Math.max(actor.r + foe.r + 0.12, 1.2 * topWidthW);
       const hitEnvelope =
         mv.motion.kind === "roar_wave" || mv.motion.kind === "storm_break"
-          ? Math.max(actor.r + foe.r + 0.12, mv.hit.radius * arenaRadius)
-          : actor.r + foe.r + Math.max(0.08, mv.hit.radius * arenaRadius * 0.35);
+          ? Math.max(specHitRadius, mv.hit.radius * 18)
+          : specHitRadius;
       if (dist <= hitEnvelope) {
         rt.hitApplied = true;
         const ix = dist > 0.001 ? hdx / dist : rt.dirX;

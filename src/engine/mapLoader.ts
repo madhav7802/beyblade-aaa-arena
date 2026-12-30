@@ -36,6 +36,7 @@ export interface RawArenaMapsFile {
   common: {
     radius: number;
     topRadius: number;
+    arenaRadiusInTopRadii?: number;
     spawns: [number, number][];
     gapWidthDeg: number;
     gapCount: number;
@@ -89,7 +90,8 @@ export interface LoadedArenaMap {
   gaps: LoadedArenaGap[];
 }
 
-const DEFAULT_ARENA_RADIUS = 16.0;
+// Spec Section 1: R = 35 * top's radius (0.78m * 35 = 27.3m; diameter = 35 W)
+const DEFAULT_ARENA_RADIUS = 27.3;
 
 /**
  * Spec Section 1 coordinate mapping:

@@ -271,6 +271,10 @@ export interface ArenaSimulation {
 }
 
 export const BLADE_COLLISION_RADIUS = 0.78;
+export const BLADE_WIDTH_W = BLADE_COLLISION_RADIUS * 2; // 1.56m
+export const SPEC_TOP_SPEED_MPS = 9 * BLADE_WIDTH_W; // 9 W/s = 14.04 m/s (~4s to cross 35W arena)
+export const SPEC_DASH_SPEED_MPS = 18 * BLADE_WIDTH_W; // 18 W/s = 28.08 m/s for 0.3s
+export const SPEC_RAIL_ATTACH_DIST = 0.6 * BLADE_WIDTH_W; // 0.6 W = 0.936m
 const GRAVITY = 22.0;
 
 export interface ArenaPillar {
@@ -600,25 +604,25 @@ export function computeAiInput(
   const p1DoingGuard = target.activeAction === "guard" && (target.state === "windup" || target.state === "active");
   const p1DoingFeint = target.activeAction === "feint" && (target.state === "windup" || target.state === "active");
 
-  if (ai.spirit >= cfg.actions.special.spiritCost && dist < 5.6) {
+  if (ai.spirit >= cfg.actions.special.spiritCost && dist < Math.max(5.6, dishR * 0.34)) {
     action = "special";
   } else if (ai.counterLockWindowTimer > 0 && ai.counterLockWindowTimer < 0.62 && diff >= 0.55) {
     comboMove = "counter_lock_intercept";
   } else if (ai.state === "idle") {
-    if (p1DoingDash && dist < 3.0 && ai.dodgeCooldownTimer <= 0 && ai.spirit >= cfg.actions.dodge.spiritCost && cls === "Stamina" && diff >= 0.6) {
+    if (p1DoingDash && dist < 3.4 && ai.dodgeCooldownTimer <= 0 && ai.spirit >= cfg.actions.dodge.spiritCost && cls === "Stamina" && diff >= 0.6) {
       dodgeDir = { x: -aimZ, z: aimX };
-    } else if (p1DoingDash && dist < 3.4 && diff >= 0.45) {
+    } else if (p1DoingDash && dist < 4.0 && diff >= 0.45) {
       action = "guard";
-    } else if (p1DoingGuard && dist < 3.4 && diff >= 0.55) {
+    } else if (p1DoingGuard && dist < 4.0 && diff >= 0.55) {
       action = "guard";
       backHeld = true;
-    } else if (p1DoingFeint && ai.spirit >= cfg.actions.dash.spiritCost && dist < 4.5 && diff >= 0.55) {
+    } else if (p1DoingFeint && ai.spirit >= cfg.actions.dash.spiritCost && dist < 6.0 && diff >= 0.55) {
       action = "dash";
-    } else if (diff >= 0.65 && ai.comboArtCooldown <= 0 && ai.rpm > 380 && dist > 1.8 && dist < 4.8 && ai.lastHitAge > 0.9) {
+    } else if (diff >= 0.65 && ai.comboArtCooldown <= 0 && ai.rpm > 380 && dist > 1.8 && dist < 7.5 && ai.lastHitAge > 0.9) {
       if (cls === "Attack" && dist > 2.8) comboMove = "zigzag_blitz";
-      else if (cls === "Defense" && dist < 3.1 && playerClosingSpeed > 2.2) comboMove = "signature_art";
-      else if ((cls === "Stamina" || cls === "Balance") && dist < 3.6) comboMove = "meteor_strike";
-    } else if (ai.spirit >= cfg.actions.dash.spiritCost && dist > 1.4 && dist < 5.4 && ai.rpm > 450 && ai.lastHitAge > 0.7) {
+      else if (cls === "Defense" && dist < 4.2 && playerClosingSpeed > 2.2) comboMove = "signature_art";
+      else if ((cls === "Stamina" || cls === "Balance") && dist < 5.0) comboMove = "meteor_strike";
+    } else if (ai.spirit >= cfg.actions.dash.spiritCost && dist > 1.4 && dist < Math.max(5.4, dishR * 0.42) && ai.rpm > 450 && ai.lastHitAge > 0.7) {
       action = "dash";
     }
   }
@@ -1327,7 +1331,7 @@ export function stepSimulation(
       if (b.state === "windup" && b.stateTimer <= 0) {
         b.state = "active";
         b.actionApplied = false;
-        if (b.activeAction === "dash") b.stateTimer = activeCfg.actions.dash.activeSec;
+        if (b.activeAction === "dash") b.stateTimer = 0.3;
         else if (b.activeAction === "guard") b.stateTimer = activeCfg.actions.guard.activeSec;
         else if (b.activeAction === "feint") b.stateTimer = activeCfg.actions.feint.activeSec;
         else if (b.activeAction === "signature_art") b.stateTimer = activeCfg.signatureArt.activeSec;
@@ -1343,8 +1347,15 @@ export function stepSimulation(
             b.vz = b.dodgeDirZ * dg.impulse;
           } else if (b.activeAction === "dash") {
             const v = getDashVariantConfig(activeCfg.actions.dash, b.actionVariant);
-            b.vx += foeNx * v.forwardImpulse + foeTx * v.tangentImpulse;
-            b.vz += foeNz * v.forwardImpulse + foeTz * v.tangentImpulse;
+            const inMag = Math.hypot(input.moveX, input.moveZ);
+            const dashDirX = inMag > 0.15 ? input.moveX / inMag : foeNx;
+            const dashDirZ = inMag > 0.15 ? input.moveZ / inMag : foeNz;
+            const dashTanX = -dashDirZ;
+            const dashTanZ = dashDirX;
+            const sideRatio = Math.abs(v.tangentImpulse) > Math.abs(v.forwardImpulse) ? 0.65 : 0.0;
+            const dashMag = SPEC_DASH_SPEED_MPS;
+            b.vx = dashDirX * dashMag * (1 - sideRatio * 0.4) + dashTanX * Math.sign(v.tangentImpulse || 1) * dashMag * sideRatio;
+            b.vz = dashDirZ * dashMag * (1 - sideRatio * 0.4) + dashTanZ * Math.sign(v.tangentImpulse || 1) * dashMag * sideRatio;
             if (v.liftVy > 0) b.vy = Math.max(b.vy, v.liftVy);
             if (v.railOrbit) b.railDashTimer = 0.01;
           } else if (b.activeAction === "guard") {
@@ -1589,7 +1600,7 @@ export function stepSimulation(
         const patternScale = b.patternTimer > 0 ? 0.65 : 1.0;
         const moveSteerScale = getDataMoveSteeringScale(b.dataMove);
         const steerForce =
-          (input.sharpControl ? 23.0 : 18.0) *
+          (input.sharpControl ? 30.0 : 22.0) *
           (0.65 + (b.stats.orbitalGrip / 1.5) * 0.55) *
           massFactor *
           counterTurnBoost *
@@ -1663,18 +1674,22 @@ export function stepSimulation(
     );
 
     const activeDataMove = b.dataMove.activeMove;
+    const isSpecDash = b.state === "active" && b.activeAction === "dash";
+    const baseTopSpeed = isSpecDash
+      ? SPEC_DASH_SPEED_MPS
+      : isAwakened
+      ? Math.max(SPEC_TOP_SPEED_MPS * 1.15, activeCfg.awakening.maxLinearSpeed)
+      : SPEC_TOP_SPEED_MPS;
     const maxLinearSpeed =
       activeDataMove && (b.dataMove.phase === "windup" || b.dataMove.phase === "active")
-        ? Math.max(isAwakened ? activeCfg.awakening.maxLinearSpeed : 16.5, activeDataMove.motion.speed * 11.2)
-        : isAwakened
-        ? activeCfg.awakening.maxLinearSpeed
-        : 16.5;
+        ? Math.max(baseTopSpeed, activeDataMove.motion.speed * 11.2)
+        : baseTopSpeed;
     if (speed > maxLinearSpeed && b.attachedRailIdx === null) {
       b.vx = (b.vx / speed) * maxLinearSpeed;
       b.vz = (b.vz / speed) * maxLinearSpeed;
     }
 
-    // 6B. Map Rail Riding (Attach within 0.04R moving roughly along it; +30% speed; dash or rail end releases)
+    // 6B. Map Rail Riding (Attach within 0.6 W moving roughly along it; +30% speed; dash or rail end releases)
     b.railReleaseCooldown = Math.max(0, b.railReleaseCooldown - dt);
     let rodeMapRailThisStep = false;
     if (sim.mapRails.length > 0) {
@@ -1704,7 +1719,7 @@ export function stepSimulation(
           if (Math.abs(align) >= 0.55) {
             let deg = (Math.atan2(-b.z, b.x) * 180) / Math.PI;
             if (deg < 0) deg += 360;
-            const attachBand = 0.04 * sim.stadium.dishRadius;
+            const attachBand = SPEC_RAIL_ATTACH_DIST;
             for (let ri = 0; ri < sim.mapRails.length; ri++) {
               const rail = sim.mapRails[ri];
               if (Math.abs(curR - rail.radius) > attachBand) continue;
@@ -1716,7 +1731,7 @@ export function stepSimulation(
                 b.attachedRailIdx = ri;
                 b.attachedRailDir = align >= 0 ? 1 : -1;
                 b.attachedRailDeg = matchedDeg;
-                b.railSpeedStored = Math.min(22.0, curSpd * 1.3);
+                b.railSpeedStored = Math.min(24.0, curSpd * 1.3);
                 b.railDashTimer = Math.max(b.railDashTimer, 0.2);
                 break;
               }
@@ -1831,7 +1846,7 @@ export function stepSimulation(
     }
 
     // Arena Pillars (solid bounce, restitution 0.7 on maps.json arenas)
-    const structTopR = sim.stadium.mapId ? sim.stadium.dishRadius * 0.05 : BLADE_COLLISION_RADIUS * 0.72;
+    const structTopR = sim.stadium.mapId ? BLADE_COLLISION_RADIUS : BLADE_COLLISION_RADIUS * 0.72;
     for (let p = 0; p < pillars.length; p++) {
       const pil = pillars[p];
       const pilBaseY = getDishHeight(pil.x, pil.z, sim.stadium);

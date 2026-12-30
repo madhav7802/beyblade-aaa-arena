@@ -69,7 +69,8 @@ export interface BuiltStadium {
 function createBrushedSteelBowlTexture(
   baseHex: string,
   accentHex: string,
-  secondaryHex: string
+  secondaryHex: string,
+  dishRadius = 27.3
 ): THREE.CanvasTexture {
   const canvas = document.createElement("canvas");
   canvas.width = 1024;
@@ -95,13 +96,15 @@ function createBrushedSteelBowlTexture(
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 1024, 1024);
 
-  // Crisp matte-dark hex tile pattern matching anime battle arena floor
-  const size = 38;
+  // Crisp matte-dark hex tile pattern scaled inversely with R so tiles never stretch on R=35*topRadius bowls
+  const size = Math.max(14, Math.round(38 * (10 / Math.max(10, dishRadius))));
   const h = Math.sqrt(3) * size;
+  const maxCols = Math.ceil(1024 / (size * 1.5)) + 2;
+  const maxRows = Math.ceil(1024 / h) + 2;
   ctx.strokeStyle = "rgba(15, 23, 42, 0.85)";
-  ctx.lineWidth = 2.2;
-  for (let row = -1; row < 20; row++) {
-    for (let col = -1; col < 20; col++) {
+  ctx.lineWidth = Math.max(1.2, 2.2 * (size / 38));
+  for (let row = -1; row < maxRows; row++) {
+    for (let col = -1; col < maxCols; col++) {
       const cx = col * size * 1.5;
       const cy = row * h + (col % 2 === 0 ? 0 : h / 2);
       ctx.beginPath();
@@ -156,7 +159,7 @@ function createBrushedSteelBowlTexture(
   return tex;
 }
 
-function createGridWallTexture(): THREE.CanvasTexture {
+function createGridWallTexture(dishRadius = 27.3): THREE.CanvasTexture {
   const canvas = document.createElement("canvas");
   canvas.width = 512;
   canvas.height = 256;
@@ -197,7 +200,7 @@ function createGridWallTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
-  tex.repeat.set(8, 1);
+  tex.repeat.set(Math.max(8, Math.round((dishRadius / 9) * 8)), 1);
   return tex;
 }
 
@@ -211,13 +214,29 @@ export function buildStadiumMesh(stadium: StadiumConfig): BuiltStadium {
 
   const neonPrimary = new THREE.Color(stadium.neonAccentColor);
   const neonSecondary = new THREE.Color(stadium.secondaryNeonColor);
-  const hexRoughTex = getCarbonHexRoughnessTexture();
-  const brushedTex = getBrushedMetalTexture();
-  const wetRoughTex = getWetFloorRoughnessTexture();
+  const floorTileScale = Math.max(1, Math.round(stadium.dishRadius / 9));
+  const hexRoughTex = getCarbonHexRoughnessTexture().clone();
+  hexRoughTex.wrapS = THREE.RepeatWrapping;
+  hexRoughTex.wrapT = THREE.RepeatWrapping;
+  hexRoughTex.repeat.set(floorTileScale * 2, floorTileScale * 2);
+  hexRoughTex.needsUpdate = true;
+
+  const brushedTex = getBrushedMetalTexture().clone();
+  brushedTex.wrapS = THREE.RepeatWrapping;
+  brushedTex.wrapT = THREE.RepeatWrapping;
+  brushedTex.repeat.set(floorTileScale, floorTileScale);
+  brushedTex.needsUpdate = true;
+
+  const wetRoughTex = getWetFloorRoughnessTexture().clone();
+  wetRoughTex.wrapS = THREE.RepeatWrapping;
+  wetRoughTex.wrapT = THREE.RepeatWrapping;
+  wetRoughTex.repeat.set(floorTileScale, floorTileScale);
+  wetRoughTex.needsUpdate = true;
+
   const steelNormalTex = getSteelNormalMap();
 
   // === 1. BRUSHED SCRATCHED STEEL BOWL WITH REAL CENTER REFLECTION ===
-  const dishGeo = new THREE.RingGeometry(0.01, stadium.dishRadius, 96, 32);
+  const dishGeo = new THREE.RingGeometry(0.01, stadium.dishRadius, 96, 36);
   dishGeo.rotateX(-Math.PI / 2);
   const pos = dishGeo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
@@ -230,7 +249,8 @@ export function buildStadiumMesh(stadium: StadiumConfig): BuiltStadium {
   const floorTex = createBrushedSteelBowlTexture(
     stadium.floorHexColor,
     stadium.neonAccentColor,
-    stadium.secondaryNeonColor
+    stadium.secondaryNeonColor,
+    stadium.dishRadius
   );
 
   const dishMat = new THREE.MeshStandardMaterial({
@@ -325,7 +345,7 @@ export function buildStadiumMesh(stadium: StadiumConfig): BuiltStadium {
   addMutedRing(stadium.dishRadius * 0.75, neonSecondary, 0.15);
 
   // Glowing Teal Xtreme Rail Teeth & Continuous Inner Teal Light Strip
-  const railTeethCount = 60;
+  const railTeethCount = Math.max(60, Math.round(stadium.dishRadius * 3.5));
   const railRadius = stadium.dishRadius * 0.775;
   const railY = getDishHeight(railRadius, 0, stadium) + 0.03;
   const toothGeo = new THREE.BoxGeometry(0.08, 0.045, 0.14);
@@ -369,8 +389,8 @@ export function buildStadiumMesh(stadium: StadiumConfig): BuiltStadium {
   group.add(tealRailBand);
 
   // === 3. DARK GRID PERIMETER WALL, BOLTS, HYDRAULIC CLAMPS & CHECKERED TRIM ===
-  const segmentCount = 48;
-  const gridWallTex = createGridWallTexture();
+  const segmentCount = Math.max(48, Math.round(stadium.dishRadius * 2.8));
+  const gridWallTex = createGridWallTexture(stadium.dishRadius);
   const gridBackdropMat = new THREE.MeshStandardMaterial({
     map: gridWallTex,
     roughness: 0.86,
@@ -378,11 +398,12 @@ export function buildStadiumMesh(stadium: StadiumConfig): BuiltStadium {
     side: THREE.BackSide,
     envMapIntensity: 0.20,
   });
+  const wallBackdropH = Math.max(4.2, stadium.dishRadius * 0.22);
   const gridBackdrop = new THREE.Mesh(
-    new THREE.CylinderGeometry(stadium.dishRadius + 0.55, stadium.dishRadius + 0.22, 4.2, 48, 1, true),
+    new THREE.CylinderGeometry(stadium.dishRadius + 0.55, stadium.dishRadius + 0.22, wallBackdropH, segmentCount, 1, true),
     gridBackdropMat
   );
-  gridBackdrop.position.y = wallBaseY + stadium.rimHeight * 0.85 + 2.0;
+  gridBackdrop.position.y = wallBaseY + stadium.rimHeight * 0.85 + wallBackdropH * 0.48;
   group.add(gridBackdrop);
 
   const wallMat = new THREE.MeshStandardMaterial({
@@ -753,7 +774,7 @@ export function buildStadiumMesh(stadium: StadiumConfig): BuiltStadium {
   shroud.position.y = wallBaseY - 0.55;
   group.add(shroud);
 
-  const deckGeo = new THREE.RingGeometry(stadium.dishRadius + 1.1, stadium.dishRadius + 28, 64);
+  const deckGeo = new THREE.RingGeometry(stadium.dishRadius + 1.1, stadium.dishRadius + 46, 72);
   deckGeo.rotateX(-Math.PI / 2);
   const deckMat = new THREE.MeshStandardMaterial({
     color: 0x050810,
