@@ -139,7 +139,7 @@ export function tryStartDataMove(
   owner: "p1" | "p2",
   rt: DataMoveRuntime,
   move: DataMoveSpec,
-  actor: { x: number; y: number; z: number; spirit: number; rpm: number; ringOut: boolean; bursted: boolean },
+  actor: { x: number; y: number; z: number; spirit: number; spMeter?: number; rpm: number; ringOut: boolean; bursted: boolean },
   foe: { x: number; z: number },
   outEvents: DataMoveTimelineEvent[]
 ): boolean {
@@ -148,10 +148,20 @@ export function tryStartDataMove(
   if (rt.phase === "windup" || rt.phase === "active" || rt.phase === "recover") return false;
   const slotCd = move.type === "ult" ? rt.cooldowns.ult : rt.cooldowns.sp;
   if (slotCd > 0) return false;
-  if (actor.spirit < move.cost) return false;
 
-  // Spend once on entry
-  actor.spirit = Math.max(0, actor.spirit - move.cost);
+  if (move.type === "sp") {
+    const spAvail = typeof actor.spMeter === "number" ? actor.spMeter : actor.spirit;
+    if (spAvail < move.cost) return false;
+    if (typeof actor.spMeter === "number") {
+      actor.spMeter = Math.max(0, actor.spMeter - move.cost);
+    } else {
+      actor.spirit = Math.max(0, actor.spirit - move.cost);
+    }
+  } else {
+    if (actor.spirit < move.cost) return false;
+    // Spend once on entry
+    actor.spirit = Math.max(0, actor.spirit - move.cost);
+  }
 
   const dx = foe.x - actor.x;
   const dz = foe.z - actor.z;

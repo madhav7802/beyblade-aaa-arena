@@ -209,6 +209,7 @@ export type FinishType = "RING_OUT" | "BURST_FINISH" | "SPIN_FINISH" | "DRAW";
 export interface MatchResultSummary {
   winner: "p1" | "p2" | "draw";
   finishType: FinishType;
+  pointsAwarded?: number;
   durationSec: number;
   p1RpmRemaining: number;
   p2RpmRemaining: number;

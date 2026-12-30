@@ -139,6 +139,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
   const flashOverlayRef = useRef<HTMLDivElement | null>(null);
   const speedLinesOverlayRef = useRef<HTMLDivElement | null>(null);
   const slowMoOverlayRef = useRef<HTMLDivElement | null>(null);
+  const clashLockBoxRef = useRef<HTMLDivElement | null>(null);
+  const clashLockMarkerRef = useRef<HTMLDivElement | null>(null);
   const bannerBoxRef = useRef<HTMLDivElement | null>(null);
   const bannerTextRef = useRef<HTMLSpanElement | null>(null);
 
@@ -850,6 +852,10 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     rimCool.position.set(stadium.dishRadius * 1.1, Math.max(6.2, stadium.dishRadius * 0.32), stadium.dishRadius * 0.75);
     scene.add(rimCool);
 
+    const p1EdgeFlashLight = new THREE.PointLight(0x38bdf8, 0, 7.5);
+    const p2EdgeFlashLight = new THREE.PointLight(0xfb7185, 0, 7.5);
+    scene.add(p1EdgeFlashLight, p2EdgeFlashLight);
+
     const redStrobeLight = new THREE.PointLight(0xef4444, 0, lightSpan * 1.15);
     redStrobeLight.position.set(0, Math.max(10.0, stadium.dishRadius * 0.52), 0);
     scene.add(redStrobeLight);
@@ -1056,6 +1062,52 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     awakenStrikeOrb.visible = false;
     scene.add(awakenStrikeOrb);
 
+    // Contact-point flash sprites (attacker colour outer burst + white core, <20% screen height, 0.15s soft fade)
+    const createSoftGlowTexture = () => {
+      const c = document.createElement("canvas");
+      c.width = 128;
+      c.height = 128;
+      const ctx = c.getContext("2d");
+      if (ctx) {
+        const g = ctx.createRadialGradient(64, 64, 2, 64, 64, 64);
+        g.addColorStop(0.0, "rgba(255,255,255,1)");
+        g.addColorStop(0.28, "rgba(255,255,255,0.85)");
+        g.addColorStop(0.62, "rgba(255,255,255,0.28)");
+        g.addColorStop(1.0, "rgba(255,255,255,0)");
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, 128, 128);
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.needsUpdate = true;
+      return tex;
+    };
+    const contactFlashTex = createSoftGlowTexture();
+    const contactFlashOuterMat = new THREE.SpriteMaterial({
+      map: contactFlashTex,
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      depthTest: false,
+    });
+    const contactFlashCoreMat = new THREE.SpriteMaterial({
+      map: contactFlashTex,
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      depthTest: false,
+    });
+    const contactFlashOuter = new THREE.Sprite(contactFlashOuterMat);
+    const contactFlashCore = new THREE.Sprite(contactFlashCoreMat);
+    contactFlashOuter.visible = false;
+    contactFlashCore.visible = false;
+    contactFlashOuter.renderOrder = 32;
+    contactFlashCore.renderOrder = 33;
+    scene.add(contactFlashOuter, contactFlashCore);
+
     // Pooled 3D meshes synced to cannon-es rigid-body debris shards & burst top parts
     const physDebrisGeo = new THREE.BoxGeometry(0.65, 0.32, 0.65);
     const physDebrisMeshes: THREE.Mesh[] = Array.from({ length: 20 }, () => {
@@ -1068,8 +1120,6 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       scene.add(m);
       return m;
     });
-    awakenStrikeOrb.visible = false;
-    scene.add(awakenStrikeOrb);
 
     // Volumetric 3D Tapered Ribbon Energy Trails (Zero-allocation vertex buffer updates + silky feathered edges)
     const TRAIL_SEGMENTS = 26;
@@ -1784,6 +1834,11 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     let currentTimeScale = 1.0;
     let clashCineCooldown = 0;
     let lastFlashAtMs = -10000;
+    let contactFlashTimer = 0;
+    let edgeLightTimer = 0;
+    let arenaDimTimer = 0;
+    let contactFlashColorHex = 0x38bdf8;
+    const flashParseColor = new THREE.Color();
     let clashCine: {
       active: boolean;
       t: number;
@@ -1921,19 +1976,61 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       triggerSpeedLines(650);
     };
 
-    const triggerScreenFlash = (cssColor: string) => {
-      if (reducedFlashRef.current) return;
+    const triggerContactFlash = (x: number, y: number, z: number, cssOrHex: string | number) => {
+      const colorNum =
+        typeof cssOrHex === "number"
+          ? cssOrHex
+          : flashParseColor.set(cssOrHex || "#38bdf8").getHex();
+
+      const spawnFlashSparks = (count: number) => {
+        for (let i = 0; i < count; i++) {
+          const sSlot = allocSlot(sparkPool);
+          sSlot.active = true;
+          sSlot.mesh.visible = true;
+          const ang = (i / Math.max(1, count)) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+          const spd = 7.2 + (i % 3) * 2.5;
+          sSlot.mesh.position.set(x + Math.cos(ang) * 0.2, y + 0.14, z + Math.sin(ang) * 0.2);
+          sSlot.mesh.rotation.set(0, -ang, 0);
+          sSlot.mesh.scale.setScalar(0.95);
+          (sSlot.mesh.material as THREE.MeshBasicMaterial).color.setHex(i % 3 === 0 ? 0xffffff : colorNum);
+          sSlot.vx = Math.cos(ang) * spd;
+          sSlot.vy = 2.4 + (i % 4) * 0.85;
+          sSlot.vz = Math.sin(ang) * spd;
+          sSlot.life = 0;
+          sSlot.maxLife = 0.28;
+          sSlot.growRate = 0;
+          sSlot.baseOpacity = 0.85;
+        }
+      };
+
+      // Reduce flashing: replace contact flash with a soft shockwave ring + sparks (never strobes or dims)
+      if (reducedFlashRef.current) {
+        sharedVfx.emitShockwave(x, y + 0.14, z, colorNum, 7.5, 0.34, 0.80);
+        spawnFlashSparks(12);
+        return;
+      }
+
+      // >= 0.5s cooldown between flashes: if more events arrive early, skip the flash and keep the sparks
       const nowMs = performance.now();
-      if (nowMs - lastFlashAtMs < BATTLE_CONFIG.flash.minFlashIntervalMs) return;
+      if (nowMs - lastFlashAtMs < 500) {
+        spawnFlashSparks(10);
+        return;
+      }
       lastFlashAtMs = nowMs;
-      const el = flashOverlayRef.current;
-      if (!el) return;
-      el.style.boxShadow = `inset 0 0 42px 6px ${cssColor}`;
-      el.style.opacity = String(BATTLE_CONFIG.flash.maxFlashOpacity);
-      if (flashResetTimer) window.clearTimeout(flashResetTimer);
-      flashResetTimer = window.setTimeout(() => {
-        if (flashOverlayRef.current) flashOverlayRef.current.style.opacity = "0";
-      }, BATTLE_CONFIG.flash.maxFlashDurationMs);
+
+      contactFlashColorHex = colorNum;
+      contactFlashOuterMat.color.setHex(colorNum);
+      contactFlashOuterMat.opacity = 0.92;
+      contactFlashCoreMat.opacity = 0.96;
+      contactFlashOuter.position.set(x, y + 0.15, z);
+      contactFlashCore.position.set(x, y + 0.15, z);
+      contactFlashOuter.visible = true;
+      contactFlashCore.visible = true;
+      contactFlashTimer = 0.15;
+      edgeLightTimer = 0.15;
+      arenaDimTimer = 0.20;
+      // Replaces "speed lines only" at 0.00s: show flash and speed lines together
+      triggerSpeedLines(280);
     };
 
     const triggerSpeedLines = (ms: number) => {
@@ -2162,11 +2259,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     };
 
     const spawnElementalBurst = (x: number, y: number, z: number, layerId: string) => {
-      const layer = getLayerById(layerId);
       const theme = getBladeVfxTheme(layerId);
       const bladeCfg = getBladeCombatConfig(layerId);
       clashPulse = Math.min(1.0, clashPulse + 0.85);
-      triggerScreenFlash(layer.emissiveColor);
 
       const wave = allocSlot(wavePool);
       wave.active = true;
@@ -2785,8 +2880,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           simCur.p1.rpm < 850 ||
           simCur.p2.rpm < 850);
       clashPulse = Math.max(0, clashPulse - rawDt * 2.8);
-      const strobePulse = isCritical && !reducedFlashRef.current ? (0.5 + 0.5 * Math.sin(now * 0.009)) : 0;
-      redStrobeLight.intensity = strobePulse * 2.4;
+      redStrobeLight.intensity = 0;
       const smoothGlow = reducedFlashRef.current ? Math.min(0.20, clashPulse * 0.18) : Math.min(0.55, clashPulse * 0.45);
       bloomPass.strength =
         qualityPresetRef.current === "low"
@@ -2974,7 +3068,6 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             );
             clashPulse = Math.min(0.95, clashPulse + 0.65);
             shakeIntensity = Math.max(shakeIntensity, reducedFlashRef.current ? 0.04 : 0.14);
-            triggerScreenFlash(theme.runeCss);
             rimCyan.color.setHex(theme.emissiveHex);
             rimCool.color.setHex(theme.secondaryHex);
             const wv = allocSlot(wavePool);
@@ -3099,6 +3192,63 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         summonCircle.update(now * 0.001, 0.9, 1.0, 0.65);
       }
 
+      if (contactFlashTimer > 0) {
+        contactFlashTimer = Math.max(0, contactFlashTimer - rawDt);
+        const flashU = contactFlashTimer / 0.15;
+        const softFade = flashU * flashU;
+        const distToCam = camera.position.distanceTo(contactFlashOuter.position);
+        const visH = 2 * Math.max(1.5, distToCam) * Math.tan(THREE.MathUtils.degToRad(camera.fov) * 0.5);
+        // Keep contact flash diameter under 20% of screen height
+        const maxDiam = Math.min(3.6, visH * 0.16);
+        const sOuter = maxDiam * (0.82 + 0.18 * flashU);
+        const sCore = maxDiam * 0.42 * (0.76 + 0.24 * flashU);
+        contactFlashOuter.scale.set(sOuter, sOuter, 1);
+        contactFlashCore.scale.set(sCore, sCore, 1);
+        contactFlashOuterMat.opacity = 0.92 * softFade;
+        contactFlashCoreMat.opacity = 0.96 * softFade;
+        if (contactFlashTimer <= 0) {
+          contactFlashOuter.visible = false;
+          contactFlashCore.visible = false;
+        }
+      }
+
+      if (arenaDimTimer > 0) {
+        arenaDimTimer = Math.max(0, arenaDimTimer - rawDt);
+        const dimU = Math.min(1, arenaDimTimer / 0.20);
+        arenaDarkenFactor = Math.min(arenaDarkenFactor, 1.0 - 0.34 * dimU);
+      }
+
+      if (edgeLightTimer > 0 && simRef.current) {
+        edgeLightTimer = Math.max(0, edgeLightTimer - rawDt);
+        const edgeU = Math.min(1, edgeLightTimer / 0.15);
+        const simEdge = simRef.current;
+        const cToP1X = simEdge.p1.x - camera.position.x;
+        const cToP1Z = simEdge.p1.z - camera.position.z;
+        const c1Len = Math.hypot(cToP1X, cToP1Z) || 1;
+        p1EdgeFlashLight.color.setHex(contactFlashColorHex);
+        p1EdgeFlashLight.position.set(
+          simEdge.p1.x + (cToP1X / c1Len) * 1.4,
+          simEdge.p1.y + 0.95,
+          simEdge.p1.z + (cToP1Z / c1Len) * 1.4
+        );
+        p1EdgeFlashLight.intensity = 3.8 * edgeU;
+
+        const cToP2X = simEdge.p2.x - camera.position.x;
+        const cToP2Z = simEdge.p2.z - camera.position.z;
+        const c2Len = Math.hypot(cToP2X, cToP2Z) || 1;
+        p2EdgeFlashLight.color.setHex(contactFlashColorHex);
+        p2EdgeFlashLight.position.set(
+          simEdge.p2.x + (cToP2X / c2Len) * 1.4,
+          simEdge.p2.y + 0.95,
+          simEdge.p2.z + (cToP2Z / c2Len) * 1.4
+        );
+        p2EdgeFlashLight.intensity = 3.8 * edgeU;
+        topGlowBoost = Math.max(topGlowBoost, 1.0 + 0.65 * edgeU);
+      } else {
+        p1EdgeFlashLight.intensity = 0;
+        p2EdgeFlashLight.intensity = 0;
+      }
+
       builtStadium.updateVisuals(now * 0.001, clashPulse, isCritical, arenaDarkenFactor);
       const baseEnv =
         qualityPresetRef.current === "high"
@@ -3115,7 +3265,11 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       keyLight.intensity = 2.35 * (clashCine?.active ? Math.max(0.55, arenaDarkenFactor) : arenaDarkenFactor);
       topFillLight.intensity = Math.min(1.65, 1.22 * topGlowBoost) * (clashCine?.active ? 1.25 : arenaDarkenFactor);
       const rimTarget =
-        clashPulse > 0.05 || clashCine?.active ? BATTLE_CONFIG.flash.clashRimIntensity : 1.25;
+        edgeLightTimer > 0
+          ? BATTLE_CONFIG.flash.clashRimIntensity * 1.35
+          : clashPulse > 0.05 || clashCine?.active
+          ? BATTLE_CONFIG.flash.clashRimIntensity
+          : 1.25;
       rimCyan.intensity = rimTarget;
       rimCool.intensity = rimTarget * 0.88;
 
@@ -3297,7 +3451,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                 shakeIntensity = Math.max(shakeIntensity, reducedFlashRef.current ? 0.04 : 0.12);
                 spawnElementalBurst(c.x, c.y, c.z, awakenSeq.owner === "p1" ? p1Build.layerId : p2Build.layerId);
               }
-              // Heavy punchy camera shake + FOV kick on clashes!
+              // Heavy punchy camera shake + FOV kick + contact flash on critical hits!
               if (!c.isBurst) {
                 const heavyImpact = c.isHeavyHit || c.isStrongClash || c.isDashClash;
                 const lightShake = heavyImpact ? 0.15 : 0.065;
@@ -3307,7 +3461,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                 );
                 if (heavyImpact) {
                   fovKickTimer = Math.max(fovKickTimer, 0.20);
-                  triggerSpeedLines(320);
+                  triggerContactFlash(c.x, c.y, c.z, c.attackerColorHex || "#38bdf8");
                 }
               }
               if (c.isHeavyHit && !c.isBurst) {
@@ -3346,8 +3500,18 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                 }
               }
               if (c.isHeavyHit || c.isStrongClash || c.isDashClash || c.isBurst) {
-                critTagState.text = c.isBurst ? "CRITICAL BURST!" : "CRITICAL!";
-                critTagState.color = c.isBurst ? "#facc15" : c.isStrongClash ? "#fb923c" : "#fde047";
+                critTagState.text = c.isCounterBurst
+                  ? "COUNTER BURST!"
+                  : c.isBurst
+                  ? "CRITICAL BURST!"
+                  : "CRITICAL!";
+                critTagState.color = c.isCounterBurst
+                  ? "#f43f5e"
+                  : c.isBurst
+                  ? "#facc15"
+                  : c.isStrongClash
+                  ? "#fb923c"
+                  : "#fde047";
                 critTagState.x = c.x;
                 critTagState.y = Math.max(sim.p1.y, sim.p2.y) + 1.15;
                 critTagState.z = c.z;
@@ -3376,7 +3540,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                 soundEngine.playBurst();
                 shakeIntensity = reducedFlashRef.current ? 0.05 : 0.20;
                 slowMoTimer = 0;
-                triggerScreenFlash("rgba(250, 204, 21, 0.20)");
+                triggerContactFlash(c.x, c.y, c.z, c.attackerColorHex || "#facc15");
                 const wId = sim.p2.bursted ? "p1" : "p2";
                 const wLyr = getLayerById(wId === "p1" ? p1Build.layerId : p2Build.layerId);
                 announceCutsceneRef.current({
@@ -3603,7 +3767,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                 } else if (ev.event === "impact") {
                   shakeIntensity = Math.max(shakeIntensity, reducedFlashRef.current ? 0.05 : ev.move.type === "ult" ? 0.19 : 0.15);
                   fovKickTimer = Math.max(fovKickTimer, ev.move.type === "ult" ? 0.24 : 0.18);
-                  triggerSpeedLines(ev.move.type === "ult" ? 420 : 300);
+                  if (ev.move.type === "ult") {
+                    triggerContactFlash(ev.x, ev.y, ev.z, ev.move.colorHex);
+                  }
                   sharedVfx.emitShockwave(
                     ev.x,
                     ev.y,
@@ -3615,7 +3781,6 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                   );
                   soundEngine.playClash(ev.move.type === "ult" ? 1.35 : 1.12);
                   if (ev.move.fx.impact === "twin_red_slash") {
-                    triggerScreenFlash("rgba(239,68,68,0.85)");
                     const heading = Math.atan2(ev.dirZ, ev.dirX);
                     for (let sl = 0; sl < 2; sl++) {
                       const arc = allocSlot(slashPool);
@@ -3634,7 +3799,6 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                       arc.baseOpacity = 0.92;
                     }
                   } else if (ev.move.fx.impact === "gold_rings") {
-                    triggerScreenFlash("rgba(250,204,21,0.75)");
                     const gw = allocSlot(wavePool);
                     gw.active = true;
                     gw.mesh.visible = true;
@@ -3649,7 +3813,6 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                     gw.growRate = 12.5;
                     gw.baseOpacity = 0.82;
                   } else if (ev.move.fx.impact === "violet_arcs_mist") {
-                    triggerScreenFlash("rgba(168,85,247,0.75)");
                     const heading = Math.atan2(ev.dirZ, ev.dirX);
                     const arc = allocSlot(slashPool);
                     arc.active = true;
@@ -3682,7 +3845,6 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                       mSlot.baseOpacity = 0.45;
                     }
                   } else if (ev.move.fx.impact === "cyan_runes_shards") {
-                    triggerScreenFlash("rgba(34,211,238,0.75)");
                     const rw = allocSlot(wavePool);
                     rw.active = true;
                     rw.mesh.visible = true;
@@ -3713,7 +3875,6 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                       sh.baseOpacity = 0.92;
                     }
                   } else if (ev.move.fx.impact === "cyan_lightning") {
-                    triggerScreenFlash("rgba(0,229,255,0.75)");
                     for (let bi = 0; bi < 4; bi++) {
                       const ang = (bi / 4) * Math.PI * 2 + 0.4;
                       const bolt = allocSlot(boltPool);
@@ -3761,8 +3922,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               const uEv = stepOut.ultCutsceneEvent;
               if (uEv.stage === "start") {
                 const uActor = uEv.owner === "p1" ? sim.p1 : sim.p2;
-                triggerSpeedLines(550);
-                triggerScreenFlash(uEv.move.colorHex);
+                triggerContactFlash(uActor.x, uActor.y + 0.25, uActor.z, uEv.move.colorHex);
                 beginAwakeningSequence(uEv.owner, sim, uEv.move);
               } else if (uEv.stage === "end" && !(awakenSeq && awakenSeq.active)) {
                 rimCyan.color.setHex(0x38bdf8);
@@ -3890,12 +4050,10 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
 
             if (stepOut.clashDuelEvent) {
               if (stepOut.clashDuelEvent.outcome === "win") {
-                showSlowMoBadge("⚔ CLASH DUEL WIN! +15 SPIRIT", 750);
-                triggerSpeedLines(320);
-                triggerScreenFlash("rgba(56,189,248,0.45)");
+                showSlowMoBadge("⚔ CLASH LOCK WIN! PUSHED BACK!", 750);
                 soundEngine.playClash(1.25);
               } else {
-                showSlowMoBadge("CLASH DUEL EXPIRED", 500);
+                showSlowMoBadge("✖ CLASH LOCK LOST! KNOCKED BACK!", 600);
               }
             }
 
@@ -4005,7 +4163,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           const winOwner = sim.result.winner === "p2" ? "p2" : "p1";
           const winLayer = getLayerById(winOwner === "p1" ? p1Build.layerId : p2Build.layerId);
           const winName = winOwner === "p1" ? p1NameRef.current : p2NameRef.current;
-          const scorePoints = isBurstFinish ? "2 - 0 PTS" : "1 - 0 PTS";
+          const pts = sim.result.pointsAwarded ?? (isBurstFinish ? 2 : 1);
+          const scorePoints = `${pts} - 0 ${pts === 1 ? "PT" : "PTS"}`;
           const scoreSummary = `${scorePoints} · ${sim.result.p1RpmRemaining} - ${sim.result.p2RpmRemaining} RPM · ${sim.result.clashCount} CLASHES · ${sim.result.maxImpactForce} N`;
           if (isSpinFinish) {
             setFinishBanner({
@@ -4046,7 +4205,6 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           if (sim.result.finishType === "RING_OUT") {
             soundEngine.playBurst();
             shakeIntensity = reducedFlashRef.current ? 0.06 : 0.22;
-            triggerScreenFlash("rgba(244, 63, 94, 0.22)");
           }
         }
 
@@ -4752,11 +4910,11 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           chaseDirX /= cLen;
           chaseDirZ /= cLen;
 
-          // Spec Scale: Chase camera = 5 W behind, 2.2 W up, ~60 deg vertical view
+          // Main Chase Camera: low, behind, and above player's top
           const topWidthW = BLADE_COLLISION_RADIUS * 2;
-          const baseChaseDist = (isLowMode ? 4.4 : 5.0) * topWidthW * zoomMult;
+          const baseChaseDist = (isLowMode ? 4.2 : 4.7) * topWidthW * zoomMult;
           const p1DishY = getDishHeight(sim.p1.x, sim.p1.z, stadium);
-          const chaseUpHeight = (isLowMode ? 1.85 : 2.2) * topWidthW;
+          const chaseUpHeight = (isLowMode ? 1.60 : 1.85) * topWidthW;
 
           camPosTarget.set(
             sim.p1.x - chaseDirX * baseChaseDist,
@@ -4786,7 +4944,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           }
           lookTarget.set(
             sim.p1.x * 0.45 + sim.p2.x * 0.55,
-            Math.max(0.32, midY * 0.68 + 0.34),
+            Math.max(0.42, sim.p1.y * 0.45 + midY * 0.55 + 0.35),
             sim.p1.z * 0.45 + sim.p2.z * 0.55
           );
           desiredTilt = easedDash * 0.028 * Math.sign(chaseDirX * velDirZ - chaseDirZ * velDirX);
@@ -5178,14 +5336,13 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           p1BurstBarRef.current.style.backgroundColor = p1Burst < 35 ? "#f43f5e" : "#34d399";
         }
         if (p1EnergyTextRef.current) {
+          const spInt = Math.round(sim.p1.spMeter);
           p1EnergyTextRef.current.textContent =
             sim.p1.specialBuffTimer > 0
               ? `AWAKEN ${sim.p1.specialBuffTimer.toFixed(1)}s`
               : p1Eng >= 100
-              ? `READY [E] (100)`
-              : p1Eng >= 25
-              ? `${p1Eng} · DASH OK`
-              : `${p1Eng}`;
+              ? `SP ${spInt} · ULT READY [E]`
+              : `SP ${spInt} · ULT ${p1Eng}`;
         }
         if (p1EnergyBarRef.current) {
           p1EnergyBarRef.current.style.width =
@@ -5213,12 +5370,12 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         const spReady = dataSpSpec
           ? (dm.phase === "ready" || dm.phase === "cooldown") &&
             dm.cooldowns.sp <= 0 &&
-            sim.p1.spirit >= spCost
+            sim.p1.spMeter >= spCost
           : (canState && sim.p1.comboArtCooldown <= 0) || strikeWindow;
         const spFillPct =
           spCdRemain > 0
             ? Math.max(0, Math.min(100, (1 - spCdRemain / Math.max(0.1, spCdMax)) * 100))
-            : Math.min(100, (sim.p1.spirit / spCost) * 100);
+            : Math.min(100, (sim.p1.spMeter / spCost) * 100);
         const ultReady = sim.p1.state === "idle" && p1Eng >= 100 && !sim.ultCutscene;
 
         if (p1DashBtnRef.current) {
@@ -5335,6 +5492,13 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             pipEl.style.boxShadow = active ? "0 0 6px rgba(251,113,133,0.45)" : "none";
           }
         }
+        if (clashLockBoxRef.current) {
+          clashLockBoxRef.current.style.opacity = sim.clashDuel.active ? "1" : "0";
+          if (sim.clashDuel.active && clashLockMarkerRef.current) {
+            const pct = Math.max(0, Math.min(100, (sim.clashDuel.timer / Math.max(0.1, sim.clashDuel.duration)) * 100));
+            clashLockMarkerRef.current.style.left = `${pct.toFixed(1)}%`;
+          }
+        }
         if (p1BuffBadgeRef.current) {
           if (sim.p1.state === "stunned") {
             p1BuffBadgeRef.current.style.display = "inline-flex";
@@ -5345,7 +5509,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             p1BuffBadgeRef.current.style.display = "inline-flex";
             p1BuffBadgeRef.current.style.borderColor = "#facc15";
             p1BuffBadgeRef.current.style.color = "#fef08a";
-            p1BuffBadgeRef.current.textContent = `⚔ CLASH DUEL ${sim.clashDuel.p1Presses}/${sim.clashDuel.targetPresses} (${sim.clashDuel.timer.toFixed(1)}s) · STRIKE!`;
+            p1BuffBadgeRef.current.textContent = `⚔ CLASH LOCK! [SPACE] / STRIKE AT CENTER (${sim.clashDuel.timer.toFixed(1)}s)`;
           } else if (sim.p1.invincibleTimer > 0) {
             p1BuffBadgeRef.current.style.display = "inline-flex";
             p1BuffBadgeRef.current.style.borderColor = "#22d3ee";
@@ -5406,12 +5570,13 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           p2BurstBarRef.current.style.backgroundColor = p2Burst < 35 ? "#f43f5e" : "#34d399";
         }
         if (p2EnergyTextRef.current) {
+          const p2Sp = Math.round(sim.p2.spMeter);
           p2EnergyTextRef.current.textContent =
             sim.p2.specialBuffTimer > 0
               ? `AWAKEN ${sim.p2.specialBuffTimer.toFixed(1)}s`
               : p2Eng >= 100
-              ? `READY (100)`
-              : `${p2Eng}`;
+              ? `SP ${p2Sp} · ULT READY`
+              : `SP ${p2Sp} · ULT ${p2Eng}`;
         }
         if (p2EnergyBarRef.current) {
           p2EnergyBarRef.current.style.width =
@@ -5523,6 +5688,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       domeGeo.dispose();
       boltGeo.dispose();
       turnLineGeo.dispose();
+      contactFlashTex.dispose();
+      contactFlashOuterMat.dispose();
+      contactFlashCoreMat.dispose();
       ghostTopGeo.dispose();
       lockReticlePlane.geometry.dispose();
       lockReticleMat.dispose();
@@ -5982,6 +6150,27 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           </div>
         </div>
       )}
+
+      {/* Timing-based Clash Lock Bar (visible only during sim.clashDuel.active) */}
+      <div
+        ref={clashLockBoxRef}
+        className="pointer-events-none absolute top-[108px] left-1/2 -translate-x-1/2 z-40 transition-opacity duration-100"
+        style={{ opacity: 0 }}
+      >
+        <div className="w-60 px-3 py-1.5 rounded-lg bg-slate-950/95 border border-amber-400/75 shadow-[0_0_24px_rgba(250,204,21,0.45)]">
+          <div className="text-[9px] font-display font-black tracking-widest text-amber-300 uppercase text-center mb-1">
+            CLASH LOCK · PRESS [SPACE] / STRIKE AT CENTER
+          </div>
+          <div className="relative h-2.5 rounded-full bg-slate-800 border border-slate-600 overflow-hidden">
+            <div className="absolute inset-y-0 left-[40%] w-[20%] bg-emerald-400/65 border-x border-emerald-200/80" />
+            <div
+              ref={clashLockMarkerRef}
+              className="absolute top-0 bottom-0 w-1.5 -translate-x-1/2 rounded-full bg-amber-300 shadow-[0_0_8px_#fde047]"
+              style={{ left: "50%" }}
+            />
+          </div>
+        </div>
+      </div>
 
       {/* Special / Burst Dramatic Banner (Ref-driven, zero React re-renders) */}
       <div

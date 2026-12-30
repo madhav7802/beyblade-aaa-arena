@@ -102,6 +102,9 @@ export interface ClashEvent {
   impactDirX: number;
   impactDirZ: number;
   isBurst: boolean;
+  isCounterBurst?: boolean;
+  attackerId?: "p1" | "p2";
+  attackerColorHex?: string;
   isSpecial: boolean;
   isDashClash: boolean;
   isHeavyHit: boolean;
@@ -178,7 +181,8 @@ export interface BladeState {
   bufferedBackHeld: boolean;
   bufferedTimer: number;
   spBufferedTimer: number;
-  spirit: number;
+  spMeter: number; // Special gauge (0..100), hits charge SP at 2x Ultimate's rate
+  spirit: number; // Ultimate gauge (0..100)
   specialBuffTimer: number;
   specialFreezeConsumed: boolean;
 
@@ -261,9 +265,11 @@ export interface ArenaSimulation {
   clashDuel: {
     active: boolean;
     timer: number;
+    duration: number;
     cooldown: number;
     p1Presses: number;
     targetPresses: number;
+    aiTargetTime: number;
   };
   clashCount: number;
   maxImpactForce: number;
@@ -451,6 +457,7 @@ export function createInitialSimulation(
       bufferedBackHeld: false,
       bufferedTimer: 0,
       spBufferedTimer: 0,
+      spMeter: 45,
       spirit: 45,
       specialBuffTimer: 0,
       specialFreezeConsumed: false,
@@ -528,9 +535,11 @@ export function createInitialSimulation(
     clashDuel: {
       active: false,
       timer: 0,
+      duration: 2.2,
       cooldown: 0,
       p1Presses: 0,
       targetPresses: 5,
+      aiTargetTime: 1.1,
     },
     clashCount: 0,
     maxImpactForce: 0,
@@ -916,17 +925,28 @@ export function stepSimulation(
     sim.clashDuel.cooldown = Math.max(0, sim.clashDuel.cooldown - dt);
   }
   if (sim.clashDuel.active) {
+    const dur = Math.max(0.5, sim.clashDuel.duration || 2.2);
     if (p1Input.strike && !sim.p1.ringOut && !sim.p1.bursted) {
       sim.clashDuel.p1Presses += 1;
-      if (sim.clashDuel.p1Presses >= sim.clashDuel.targetPresses) {
+      const normP1 = sim.clashDuel.timer / dur;
+      const normAi = sim.clashDuel.aiTargetTime / dur;
+      const p1Err = Math.abs(normP1 - 0.5);
+      const aiErr = Math.abs(normAi - 0.5);
+      const dx = sim.p2.x - sim.p1.x;
+      const dz = sim.p2.z - sim.p1.z;
+      const d = Math.hypot(dx, dz) || 1;
+      const nx = dx / d;
+      const nz = dz / d;
+
+      // Whoever times Space better pushes the other away cleanly
+      if (p1Err <= aiErr || p1Err <= 0.14) {
         sim.clashDuel.active = false;
         sim.clashDuel.timer = 0;
-        sim.p1.spirit = Math.min(100, sim.p1.spirit + 15);
-        const dx = sim.p2.x - sim.p1.x;
-        const dz = sim.p2.z - sim.p1.z;
-        const d = Math.hypot(dx, dz) || 1;
-        sim.p2.vx += (dx / d) * 14.5;
-        sim.p2.vz += (dz / d) * 14.5;
+        sim.p1.spMeter = Math.min(100, sim.p1.spMeter + 24);
+        sim.p1.spirit = Math.min(100, sim.p1.spirit + 12);
+        sim.p2.vx += nx * 19.5;
+        sim.p2.vz += nz * 19.5;
+        sim.p2.vy = Math.max(sim.p2.vy, 3.2);
         if (!options?.unlimitedPractice) {
           if (sim.p2.armourPips <= 0) {
             sim.p2.burstHp = 0;
@@ -938,12 +958,25 @@ export function stepSimulation(
           }
         }
         clashDuelEvent = { outcome: "win", owner: "p1" };
+      } else {
+        // Missed Space timing early/late -> AI counter-pushes P1 back
+        sim.clashDuel.active = false;
+        sim.clashDuel.timer = 0;
+        sim.p1.vx -= nx * 16.5;
+        sim.p1.vz -= nz * 16.5;
+        sim.p1.vy = Math.max(sim.p1.vy, 2.6);
+        clashDuelEvent = { outcome: "timeout", owner: "p2" };
       }
     }
     if (sim.clashDuel.active) {
       sim.clashDuel.timer = Math.max(0, sim.clashDuel.timer - dt);
       if (sim.clashDuel.timer <= 0) {
         sim.clashDuel.active = false;
+        const dx = sim.p1.x - sim.p2.x;
+        const dz = sim.p1.z - sim.p2.z;
+        const d = Math.hypot(dx, dz) || 1;
+        sim.p1.vx += (dx / d) * 15.5;
+        sim.p1.vz += (dz / d) * 15.5;
         clashDuelEvent = { outcome: "timeout", owner: "p2" };
       }
     }
@@ -974,7 +1007,9 @@ export function stepSimulation(
 
     b.lastHitAge += dt;
     if (b.rpm > 200) {
-      b.spirit = Math.min(100, b.spirit + 3.5 * dt * b.stats.ultimateChargeRate);
+      const passiveUlt = 2.0 * dt * b.stats.ultimateChargeRate;
+      b.spirit = Math.min(100, b.spirit + passiveUlt);
+      b.spMeter = Math.min(100, b.spMeter + passiveUlt * 2);
     }
     b.specialBuffTimer = Math.max(0, b.specialBuffTimer - dt);
     b.dodgeCooldownTimer = Math.max(0, b.dodgeCooldownTimer - dt * (b.freeCounterTimer > 0 ? 1.5 : 1.0));
@@ -1764,7 +1799,8 @@ export function stepSimulation(
         } else {
           const degPerSec = ((b.attachedRailDir * b.railSpeedStored) / Math.max(0.4, rail.radius)) * (180 / Math.PI);
           b.attachedRailDeg += degPerSec * dt;
-          b.spirit = Math.min(100, b.spirit + 16 * dt * b.stats.ultimateChargeRate);
+          b.spirit = Math.min(100, b.spirit + 10 * dt * b.stats.ultimateChargeRate);
+          b.spMeter = Math.min(100, b.spMeter + 20 * dt * b.stats.ultimateChargeRate);
           b.railDashTimer = Math.max(b.railDashTimer, 0.14);
 
           const reachedEnd =
@@ -2214,10 +2250,11 @@ export function stepSimulation(
         p1Act === "signature_art" ||
         p2Act === "signature_art";
 
-      // One unified Spirit meter: gains briskly on intense clashes!
-      const spiritGain = 20 + Math.min(14, hitSpeed * 1.35);
-      b1.spirit = Math.min(100, b1.spirit + spiritGain * b1.stats.ultimateChargeRate);
-      b2.spirit = Math.min(100, b2.spirit + spiritGain * b2.stats.ultimateChargeRate);
+          const ultGain = Math.min(14, hitSpeed * 1.15) + 8;
+          b1.spirit = Math.min(100, b1.spirit + ultGain * b1.stats.ultimateChargeRate);
+          b2.spirit = Math.min(100, b2.spirit + ultGain * b2.stats.ultimateChargeRate);
+          b1.spMeter = Math.min(100, b1.spMeter + ultGain * 2 * b1.stats.ultimateChargeRate);
+          b2.spMeter = Math.min(100, b2.spMeter + ultGain * 2 * b2.stats.ultimateChargeRate);
 
       let p1DmgTakenScale = p1Invincible ? 0.0 : b1.shieldBuffTimer > 0 ? p1Cfg.passive.shieldMitigation : 1.0;
       let p2DmgTakenScale = p2Invincible ? 0.0 : b2.shieldBuffTimer > 0 ? p2Cfg.passive.shieldMitigation : 1.0;
@@ -2409,7 +2446,27 @@ export function stepSimulation(
       const isHeavyHit = impactForceNorm >= BATTLE_CONFIG.heavyHit.impactForceThreshold || hitSpeed >= 4.4;
       const isStrongClash = !isBurst && (impactForceNorm >= BATTLE_CONFIG.clashCinematic.strongImpactThreshold || hitSpeed >= 5.8);
 
-      // Section 2 Armour: 4 pips; heavy hits remove one; 0 pips + heavy hit = burst
+      // Section 2 Armour + Counter Burst (attacking on very low armour can break your own top)
+      let isCounterBurst = false;
+      const p1Attacking = p1Act === "dash" || p1Act === "special" || b1.dataMove.phase === "active";
+      const p2Attacking = p2Act === "dash" || p2Act === "special" || b2.dataMove.phase === "active";
+      if (!isBurst && !options?.unlimitedPractice && !options?.pauseRpmDrain) {
+        if (p1Attacking && b1.armourPips <= 1 && (b1.armourPips === 0 || p2Act === "guard" || (isHeavyHit && dmgToB1 >= 4.2))) {
+          b1.armourPips = 0;
+          b1.burstHp = 0;
+          b1.bursted = true;
+          b1.vy = 5.8;
+          isBurst = true;
+          isCounterBurst = true;
+        } else if (p2Attacking && b2.armourPips <= 1 && (b2.armourPips === 0 || p1Act === "guard" || (isHeavyHit && dmgToB2 >= 4.2))) {
+          b2.armourPips = 0;
+          b2.burstHp = 0;
+          b2.bursted = true;
+          b2.vy = 5.8;
+          isBurst = true;
+          isCounterBurst = true;
+        }
+      }
       if (isHeavyHit && !isBurst && !options?.unlimitedPractice && !options?.pauseRpmDrain) {
         if (b1.invincibleTimer <= 0 && dmgToB1 >= 4.0) {
           if (b1.armourPips <= 0) {
@@ -2433,13 +2490,15 @@ export function stepSimulation(
         }
       }
 
-      // Section 2 Clash Duel: Heavy hits trigger 5-tap duel (4s limit, 8s cooldown)
+      // Section 2 Clash Lock: whoever times Space better pushes the other away
       if (isHeavyHit && !isBurst && !sim.clashDuel.active && sim.clashDuel.cooldown <= 0 && !options?.unlimitedPractice) {
         sim.clashDuel.active = true;
-        sim.clashDuel.timer = 4.0;
+        sim.clashDuel.duration = 2.2;
+        sim.clashDuel.timer = 2.2;
         sim.clashDuel.cooldown = 8.0;
         sim.clashDuel.p1Presses = 0;
-        sim.clashDuel.targetPresses = 5;
+        sim.clashDuel.targetPresses = 1;
+        sim.clashDuel.aiTargetTime = 1.1 + (Math.random() > 0.5 ? 1 : -1) * 0.34;
       }
 
       // Classic 0.8s Counter Ring window opens on heavy incoming hits (with 3.0s cooldown)
@@ -2493,6 +2552,9 @@ export function stepSimulation(
       b1.lastHitAge = 0;
       b2.lastHitAge = 0;
 
+      const attackerId: "p1" | "p2" =
+        p1Attacking && !p2Attacking ? "p1" : p2Attacking && !p1Attacking ? "p2" : dmgToB2 >= dmgToB1 ? "p1" : "p2";
+      const attackerColorHex = (attackerId === "p1" ? b1 : b2).build.customColours?.emissive ?? (attackerId === "p1" ? p1Layer : p2Layer).emissiveColor;
       clashes.push({
         x: cx,
         y: cy,
@@ -2501,6 +2563,9 @@ export function stepSimulation(
         impactDirX,
         impactDirZ,
         isBurst,
+        isCounterBurst,
+        attackerId,
+        attackerColorHex,
         isSpecial: p1Awk || p2Awk,
         isDashClash: isDashClash || hitSpeed > 7.5,
         isHeavyHit: isHeavyHit || triangleCounters.length > 0,
@@ -2543,9 +2608,11 @@ export function stepSimulation(
       sim.finished = true;
       interruptDataMove("p1", b1.dataMove, b1, moveTimelineEvents);
       interruptDataMove("p2", b2.dataMove, b2, moveTimelineEvents);
+      const pointsAwarded = finishType === "BURST_FINISH" ? 2 : winner === "draw" ? 0 : 1;
       sim.result = {
         winner,
         finishType,
+        pointsAwarded,
         durationSec: +sim.elapsed.toFixed(1),
         p1RpmRemaining: Math.round(b1.rpm),
         p2RpmRemaining: Math.round(b2.rpm),
