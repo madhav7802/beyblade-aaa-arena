@@ -89,7 +89,7 @@ export interface LoadedArenaMap {
   gaps: LoadedArenaGap[];
 }
 
-const DEFAULT_ARENA_RADIUS = 9.0;
+const DEFAULT_ARENA_RADIUS = 16.0;
 
 /**
  * Spec Section 1 coordinate mapping:

@@ -30,9 +30,9 @@ export const QuickBattleView: React.FC<QuickBattleViewProps> = ({ save, onRecord
   };
 
   return (
-    <div className="space-y-3">
-      {/* Sleek Single-Row Anime Match Bar */}
-      <div className="hud-chamfer bg-slate-900/90 border border-cyan-500/20 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-2">
+      {/* Compact Single-Row Anime Match Bar */}
+      <div className="hud-chamfer bg-slate-900/90 border border-cyan-500/20 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-4">
           <div className="flex items-center gap-2">
             <span className="text-[10px] font-display font-bold uppercase tracking-widest text-cyan-400">
@@ -119,13 +119,13 @@ export const QuickBattleView: React.FC<QuickBattleViewProps> = ({ save, onRecord
                 setStadiumId(mId);
                 setMatchKey((k) => k + 1);
               }}
-              className={`px-3 py-2 rounded-xl border text-left flex items-center gap-2.5 transition cursor-pointer ${
+              className={`px-2.5 py-1.5 rounded-xl border text-left flex items-center gap-2 transition cursor-pointer ${
                 active
                   ? "bg-cyan-950/70 border-cyan-400 shadow-[0_0_16px_rgba(34,211,238,0.28)]"
                   : "bg-slate-900/80 border-slate-800 hover:border-cyan-500/50"
               }`}
             >
-              <ArenaMapMinimap mapId={mId} size={44} />
+              <ArenaMapMinimap mapId={mId} size={36} />
               <div className="min-w-0">
                 <div className="text-xs font-display font-bold uppercase text-white truncate">
                   {st.name}

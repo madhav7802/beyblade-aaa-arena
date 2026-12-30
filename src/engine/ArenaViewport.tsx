@@ -48,7 +48,7 @@ import {
   shouldBlockPageScroll,
 } from "@/engine/inputLayer";
 import { soundEngine } from "@/audio/SoundEngine";
-import { Camera, Flame, Pause, Play, RotateCcw, Settings, Shield, Sparkles, Trophy, Zap } from "lucide-react";
+import { Camera, Flame, Maximize2, Minimize2, Pause, Play, RotateCcw, Settings, Shield, Sparkles, Trophy, Zap } from "lucide-react";
 
 export type CameraMode = "action" | "worm" | "top" | "orbit";
 export type QualityPreset = "low" | "medium" | "high";
@@ -222,6 +222,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
 
   const [phase, setPhase] = useState<"prelaunch" | "countdown" | "battling" | "finished">("prelaunch");
   const [paused, setPaused] = useState<boolean>(false);
+  const [expandedView, setExpandedView] = useState<boolean>(false);
   const pausedRef = useRef<boolean>(false);
   const [inputMode, setInputMode] = useState<InputMode>(() => detectInitialInputMode());
   const [p1SpinDir, setP1SpinDir] = useState<"cw" | "ccw">(p1Build.spinDirection);
@@ -726,7 +727,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x02040a);
-    scene.fog = new THREE.FogExp2(0x02050c, 0.018);
+    scene.fog = new THREE.FogExp2(0x02050c, 0.011);
 
     const camera = new THREE.PerspectiveCamera(46, width / height, 0.1, 140);
     camera.position.set(0, 7.2, 10.8);
@@ -2653,6 +2654,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       composer.setSize(w, h);
     };
     window.addEventListener("resize", onResize);
+    const resizeObs =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => onResize()) : null;
+    resizeObs?.observe(container);
 
     let animId = 0;
     let lastTime = performance.now();
@@ -5393,6 +5397,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       window.removeEventListener("pointerup", onPointerUp);
       window.removeEventListener("pointercancel", onPointerUp);
       window.removeEventListener("resize", onResize);
+      resizeObs?.disconnect();
       p1Rig.dispose();
       p2Rig.dispose();
       summonCircle.dispose();
@@ -5452,9 +5457,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
   return (
     <div
       className={
-        fullScreen
-          ? "sb-safe-arena relative w-full h-screen overflow-hidden bg-[color:var(--sb-navy-deep)] select-none"
-          : "sb-safe-arena relative w-full h-[min(570px,calc(100dvh-16px))] lg:h-[640px] rounded-2xl overflow-hidden border border-cyan-500/25 bg-[color:var(--sb-navy-deep)] shadow-[0_0_40px_rgba(0,0,0,0.7)] select-none"
+        fullScreen || expandedView
+          ? "sb-safe-arena fixed inset-0 z-50 w-screen h-screen overflow-hidden bg-[color:var(--sb-navy-deep)] select-none"
+          : "sb-safe-arena relative w-full h-[min(600px,calc(100dvh-16px))] lg:h-[min(86vh,920px)] rounded-2xl overflow-hidden border border-cyan-500/25 bg-[color:var(--sb-navy-deep)] shadow-[0_0_40px_rgba(0,0,0,0.7)] select-none"
       }
     >
       {/* Mobile Portrait Landscape Suggestion Banner */}
@@ -5786,6 +5791,20 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             >
               <Settings className="w-3 h-3" /> Controls
             </button>
+            {!fullScreen && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  (e.currentTarget as HTMLButtonElement).blur();
+                  setExpandedView((prev) => !prev);
+                }}
+                title={expandedView ? "Exit Fullscreen Arena" : "Expand Arena to Fullscreen"}
+                className="ml-0.5 px-2 py-0.5 rounded text-[9px] font-display font-bold uppercase text-cyan-200 hover:bg-cyan-400/25 flex items-center gap-1 transition cursor-pointer"
+              >
+                {expandedView ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
+                {expandedView ? "Exit" : "Full"}
+              </button>
+            )}
           </div>
         </div>
 

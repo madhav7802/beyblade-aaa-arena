@@ -237,7 +237,7 @@ export function App() {
           {/* Shared Spirit Blade Header (hidden on Landing, Launch, and Battle) */}
           {!hideMenu && (
             <header className="sticky top-0 z-40 border-b border-[color:var(--sb-border-neon)] bg-[color:var(--sb-navy-deep)]/95 backdrop-blur-md">
-              <div className="max-w-7xl mx-auto px-4 py-2 flex flex-wrap items-center justify-between gap-3">
+              <div className="max-w-[1680px] mx-auto px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
                 {/* Brand Logo */}
                 <button
                   onClick={() => navigate("landing")}
@@ -320,7 +320,7 @@ export function App() {
           )}
 
       {/* Main Content Stage */}
-      <main className={hideMenu ? "flex-1 w-full" : "flex-1 max-w-7xl w-full mx-auto px-4 py-4"}>
+      <main className={hideMenu ? "flex-1 w-full" : "flex-1 max-w-[1680px] w-full mx-auto px-3 py-2.5"}>
         {screen === "hub" && (
           <HubPage
             save={battleSave}
