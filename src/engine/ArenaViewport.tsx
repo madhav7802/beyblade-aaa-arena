@@ -5509,7 +5509,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       className={
         fullScreen || expandedView
           ? "sb-safe-arena fixed inset-0 z-50 w-screen h-screen overflow-hidden bg-[color:var(--sb-navy-deep)] select-none"
-          : "sb-safe-arena relative w-full h-[min(600px,calc(100dvh-16px))] lg:h-[min(86vh,920px)] rounded-2xl overflow-hidden border border-cyan-500/25 bg-[color:var(--sb-navy-deep)] shadow-[0_0_40px_rgba(0,0,0,0.7)] select-none"
+          : "sb-safe-arena relative w-full h-[min(600px,calc(100dvh-16px))] lg:h-[min(74vh,760px)] rounded-2xl overflow-hidden border border-cyan-500/25 bg-[color:var(--sb-navy-deep)] shadow-[0_0_40px_rgba(0,0,0,0.7)] select-none"
       }
     >
       {/* Mobile Portrait Landscape Suggestion Banner */}
