@@ -8,7 +8,7 @@
       "type": "sp",
       "cost": 40,
       "cooldown": 5,
-      "windup": 0.24,
+      "windup": 0.34,
       "active": 0.52,
       "recover": 0.28,
       "motion": {
@@ -35,7 +35,7 @@
       "type": "ult",
       "cost": 100,
       "cooldown": 7,
-      "windup": 0.16,
+      "windup": 0.40,
       "active": 0.64,
       "recover": 0.30,
       "motion": {
@@ -62,18 +62,18 @@
       "type": "sp",
       "cost": 40,
       "cooldown": 5,
-      "windup": 0.24,
-      "active": 2.0,
+      "windup": 0.28,
+      "active": 0.65,
       "recover": 0.28,
       "motion": {
         "kind": "guard_stance",
-        "speed": 0.85,
+        "speed": 1.0,
         "knockbackScale": 0.45
       },
       "hit": {
-        "radius": 0.1,
+        "radius": 0.36,
         "damage": 16,
-        "knockback": 1.1
+        "knockback": 1.75
       },
       "fx": {
         "trail": "gold_rings",
@@ -90,7 +90,7 @@
       "type": "ult",
       "cost": 100,
       "cooldown": 7,
-      "windup": 0.16,
+      "windup": 0.40,
       "active": 0.48,
       "recover": 0.28,
       "motion": {
@@ -144,7 +144,7 @@
       "type": "ult",
       "cost": 100,
       "cooldown": 7,
-      "windup": 0.16,
+      "windup": 0.40,
       "active": 0.84,
       "recover": 0.28,
       "motion": {
@@ -171,18 +171,18 @@
       "type": "sp",
       "cost": 40,
       "cooldown": 5,
-      "windup": 0.24,
-      "active": 2.0,
+      "windup": 0.28,
+      "active": 0.65,
       "recover": 0.28,
       "motion": {
         "kind": "brace_stance",
-        "speed": 0.65,
+        "speed": 1.0,
         "knockbackScale": 0.22
       },
       "hit": {
-        "radius": 0.1,
+        "radius": 0.36,
         "damage": 18,
-        "knockback": 1.35
+        "knockback": 1.85
       },
       "fx": {
         "trail": "cyan_runes_shards",
@@ -199,7 +199,7 @@
       "type": "ult",
       "cost": 100,
       "cooldown": 7,
-      "windup": 0.18,
+      "windup": 0.40,
       "active": 0.76,
       "recover": 0.28,
       "motion": {
@@ -253,7 +253,7 @@
       "type": "ult",
       "cost": 100,
       "cooldown": 7,
-      "windup": 0.16,
+      "windup": 0.40,
       "active": 0.56,
       "recover": 0.28,
       "motion": {

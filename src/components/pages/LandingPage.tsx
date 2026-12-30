@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { ArrowRight, Coins, Flame, Music, Shield, Sparkles, Volume2, VolumeX } from "lucide-react";
 import { CareerSaveData, ComputedPhysicsStats, EnergyLayer } from "@/types/game";
 import { SlantButton } from "@/components/ui/SlantButton";
+import { resolveAssetUrl } from "@/config/assets";
 
 const HERO_SHOWCASE = [
   {
@@ -196,7 +197,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <div className="hud-chamfer sb-glass border border-[color:var(--sb-border-neon)] px-4 py-2.5 flex items-center gap-3">
               {activeLayer.emblemTexture && (
                 <img
-                  src={activeLayer.emblemTexture}
+                  src={resolveAssetUrl(activeLayer.emblemTexture)}
                   alt={activeLayer.name}
                   className="w-9 h-9 rounded object-cover border border-cyan-400/40"
                 />
@@ -239,7 +240,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <div className="relative aspect-video w-full overflow-hidden rounded-lg bg-slate-950">
               <img
                 key={featured.id}
-                src={featured.image}
+                src={resolveAssetUrl(featured.image)}
                 alt={featured.name}
                 className="w-full h-full object-cover animate-cutscene-art"
               />

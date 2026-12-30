@@ -1,4 +1,5 @@
 import rawMoves from "@/data/moves.json";
+import { BALANCE_CONFIG } from "@/config/balanceConfig";
 
 export type DataMovePhase = "ready" | "windup" | "active" | "recover" | "cooldown";
 export type DataMoveTimelineKind = "windup" | "active" | "impact" | "recover" | "end" | "interrupt";
@@ -51,6 +52,7 @@ export interface DataMoveRuntime {
   cooldownTimer: number;
   cooldowns: { sp: number; ult: number };
   hitApplied: boolean;
+  pipRemoved: boolean;
   dashStep: number;
   dirX: number;
   dirZ: number;
@@ -78,6 +80,7 @@ export function createInitialDataMoveRuntime(): DataMoveRuntime {
     cooldownTimer: 0,
     cooldowns: { sp: 0, ult: 0 },
     hitApplied: false,
+    pipRemoved: false,
     dashStep: 0,
     dirX: 1,
     dirZ: 0,
@@ -143,24 +146,29 @@ export function tryStartDataMove(
   foe: { x: number; z: number },
   outEvents: DataMoveTimelineEvent[]
 ): boolean {
-  if (actor.ringOut || actor.bursted || actor.rpm <= 150) return false;
+  if (actor.ringOut || actor.bursted || actor.rpm <= BALANCE_CONFIG.spin.minActionSpin * BALANCE_CONFIG.spin.rpmDisplayScale) return false;
   // Disallow overlapping moves while in windup/active/recover, allow ULT even during SP cooldown
   if (rt.phase === "windup" || rt.phase === "active" || rt.phase === "recover") return false;
   const slotCd = move.type === "ult" ? rt.cooldowns.ult : rt.cooldowns.sp;
   if (slotCd > 0) return false;
 
+  const cost = move.type === "ult" ? BALANCE_CONFIG.moves.ultCost : BALANCE_CONFIG.moves.spCost;
   if (move.type === "sp") {
     const spAvail = typeof actor.spMeter === "number" ? actor.spMeter : actor.spirit;
-    if (spAvail < move.cost) return false;
+    if (spAvail < cost) return false;
     if (typeof actor.spMeter === "number") {
-      actor.spMeter = Math.max(0, actor.spMeter - move.cost);
+      actor.spMeter = Math.max(0, actor.spMeter - cost);
+      actor.spirit = actor.spMeter;
     } else {
-      actor.spirit = Math.max(0, actor.spirit - move.cost);
+      actor.spirit = Math.max(0, actor.spirit - cost);
     }
   } else {
-    if (actor.spirit < move.cost) return false;
+    if (actor.spirit < cost) return false;
     // Spend once on entry
-    actor.spirit = Math.max(0, actor.spirit - move.cost);
+    actor.spirit = Math.max(0, actor.spirit - cost);
+    if (typeof actor.spMeter === "number") {
+      actor.spMeter = actor.spirit;
+    }
   }
 
   const dx = foe.x - actor.x;
@@ -171,6 +179,7 @@ export function tryStartDataMove(
   rt.phase = "windup";
   rt.phaseTimer = move.windup;
   rt.hitApplied = false;
+  rt.pipRemoved = false;
   rt.dashStep = 0;
   rt.dirX = dx / d;
   rt.dirZ = dz / d;
@@ -243,6 +252,7 @@ export function interruptDataMove(
   rt.activeMove = null;
   rt.phaseTimer = 0;
   rt.hitApplied = false;
+  rt.pipRemoved = false;
   rt.dashStep = 0;
   outEvents.push({
     owner,
@@ -290,11 +300,15 @@ export function stepDataMove(
     ringOut: boolean;
     lastHitAge: number;
     dataMove?: DataMoveRuntime;
+    balance?: { weight: number };
   },
   onImpactHit: (hit: {
     move: DataMoveSpec;
     dirX: number;
     dirZ: number;
+    canRemovePip: boolean;
+    markPipRemoved: () => void;
+    spinDamageShare: number;
   }) => void,
   outEvents: DataMoveTimelineEvent[]
 ): void {
@@ -428,7 +442,7 @@ export function stepDataMove(
     }
 
     if (mv.motion.kind === "guard_stance" || mv.motion.kind === "brace_stance") {
-      const holdDamp = Math.max(0.2, 1 - 1.8 * dt);
+      const holdDamp = Math.max(0.5, 1 - 0.55 * dt);
       actor.vx *= holdDamp;
       actor.vz *= holdDamp;
     } else if (mv.motion.kind === "moon_orbit") {
@@ -439,7 +453,7 @@ export function stepDataMove(
       const rNz = dzo / dOrb;
       const tanX = -rNz;
       const tanZ = rNx;
-      const desiredR = actor.r + foe.r + 0.14;
+      const desiredR = rt.hitApplied ? actor.r + foe.r + 1.15 : actor.r + foe.r + 0.14;
       const radErr = dOrb - desiredR;
       const orbSpd = mv.motion.speed * 11.0;
       actor.vx = tanX * orbSpd + rNx * Math.max(-5.5, Math.min(7.5, radErr * 4.5));
@@ -563,7 +577,10 @@ export function stepDataMove(
       const topWidthW = actor.r * 2;
       const specHitRadius = Math.max(actor.r + foe.r + 0.12, 1.2 * topWidthW);
       const hitEnvelope =
-        mv.motion.kind === "roar_wave" || mv.motion.kind === "storm_break"
+        mv.motion.kind === "roar_wave" ||
+        mv.motion.kind === "storm_break" ||
+        mv.motion.kind === "guard_stance" ||
+        mv.motion.kind === "brace_stance"
           ? Math.max(specHitRadius, mv.hit.radius * 18)
           : specHitRadius;
       if (dist <= hitEnvelope) {
@@ -571,12 +588,28 @@ export function stepDataMove(
         const ix = dist > 0.001 ? hdx / dist : rt.dirX;
         const iz = dist > 0.001 ? hdz / dist : rt.dirZ;
         const foeKbScale = foe.dataMove ? getDataMoveKnockbackScale(foe.dataMove) : 1.0;
-        const kbSpeed = mv.hit.knockback * 12.6 * foeKbScale;
+        const foeWeight = foe.balance?.weight ?? 1.0;
+        const moveKbCfgScale =
+          mv.type === "ult" ? BALANCE_CONFIG.moves.ultKnockbackScale : BALANCE_CONFIG.moves.spKnockbackScale;
+        const kbSpeed =
+          (mv.hit.knockback * BALANCE_CONFIG.moves.moveHitSpeedBase * moveKbCfgScale * foeKbScale) /
+          Math.max(0.4, foeWeight);
         foe.vx += ix * kbSpeed;
         foe.vz += iz * kbSpeed;
         foe.lastHitAge = 0;
 
-        onImpactHit({ move: mv, dirX: ix, dirZ: iz });
+        const maxHitsForKind =
+          mv.motion.kind === "pack_hunt" ? 3 : mv.motion.kind === "double_dash" ? 2 : 1;
+        onImpactHit({
+          move: mv,
+          dirX: ix,
+          dirZ: iz,
+          canRemovePip: !rt.pipRemoved,
+          markPipRemoved: () => {
+            rt.pipRemoved = true;
+          },
+          spinDamageShare: 1 / maxHitsForKind,
+        });
 
         outEvents.push({
           owner,
@@ -617,6 +650,7 @@ export function stepDataMove(
     else rt.cooldowns.sp = mv.cooldown;
     rt.activeMove = null;
     rt.hitApplied = false;
+    rt.pipRemoved = false;
     rt.dashStep = 0;
     outEvents.push({
       owner,

@@ -17,6 +17,7 @@ import { CareerSaveData, ComputedPhysicsStats, EnergyLayer, GameMode } from "@/t
 import { BladePreview3D } from "@/components/BladePreview3D";
 import { SlantButton } from "@/components/ui/SlantButton";
 import { AppRoute } from "@/router/routes";
+import { resolveAssetUrl } from "@/config/assets";
 
 interface HubPageProps {
   save: CareerSaveData;
@@ -114,7 +115,7 @@ export const HubPage: React.FC<HubPageProps> = ({
             <div className="flex items-center gap-3">
               {activeLayer.emblemTexture && (
                 <img
-                  src={activeLayer.emblemTexture}
+                  src={resolveAssetUrl(activeLayer.emblemTexture)}
                   alt={activeLayer.name}
                   className="w-12 h-12 rounded-lg object-cover border border-cyan-400/45 shadow-[0_0_14px_rgba(34,211,238,0.25)]"
                 />

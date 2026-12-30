@@ -4,15 +4,17 @@ import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
 import { SpecialMoveType } from "@/types/game";
 import { getLayerById } from "@/data/partsCatalog";
 import { getBrushedMetalTexture, getSteelNormalMap } from "@/engine/ArenaEnvironment";
+import { resolveAssetUrl } from "@/config/assets";
 
 const beastGltfCache = new Map<string, Promise<GLTF | null>>();
 function loadBeastGltf(url: string): Promise<GLTF | null> {
   if (typeof window === "undefined") return Promise.resolve(null);
-  let p = beastGltfCache.get(url);
+  const resolved = resolveAssetUrl(url);
+  let p = beastGltfCache.get(resolved);
   if (!p) {
     const loader = new GLTFLoader();
-    p = loader.loadAsync(url).catch(() => null);
-    beastGltfCache.set(url, p);
+    p = loader.loadAsync(resolved).catch(() => null);
+    beastGltfCache.set(resolved, p);
   }
   return p;
 }

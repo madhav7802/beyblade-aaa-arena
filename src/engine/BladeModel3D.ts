@@ -3,6 +3,7 @@ import { GLTFLoader, type GLTF } from "three/examples/jsm/loaders/GLTFLoader.js"
 import { mergeVertices, toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { BladeBuild } from "@/types/game";
 import { getDiscById, getLayerById, getTipById } from "@/data/partsCatalog";
+import { resolveAssetUrl } from "@/config/assets";
 import {
   getAttackDiscTexture,
   getBrushedMetalTexture,
@@ -79,8 +80,9 @@ const FULL_BODY_GLB_IDS = new Set<string>([
 
 function loadLayerBladeGltf(layerId: string): Promise<GLTF | null> {
   if (typeof window === "undefined") return Promise.resolve(null);
-  const url = LAYER_GLB_URLS[layerId];
-  if (!url) return Promise.resolve(null);
+  const rawUrl = LAYER_GLB_URLS[layerId];
+  if (!rawUrl) return Promise.resolve(null);
+  const url = resolveAssetUrl(rawUrl);
   let p = bladeGltfCache.get(url);
   if (!p) {
     const loader = new GLTFLoader();
@@ -99,11 +101,12 @@ export function preloadAllBladeModels(layerIds?: string[]): Promise<void> {
 
 function getEmblemTexture(path?: string): THREE.Texture | null {
   if (!path) return null;
-  if (cachedTextures.has(path)) return cachedTextures.get(path)!;
-  const tex = textureLoader.load(path);
+  const resolved = resolveAssetUrl(path);
+  if (cachedTextures.has(resolved)) return cachedTextures.get(resolved)!;
+  const tex = textureLoader.load(resolved);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
-  cachedTextures.set(path, tex);
+  cachedTextures.set(resolved, tex);
   return tex;
 }
 

@@ -18,6 +18,7 @@ import {
   UpgradeLevels,
 } from "@/types/game";
 import { loadControlSettings, saveControlSettings } from "@/store/gameState";
+import { resolveAssetUrl } from "@/config/assets";
 import { getBladeCombatConfig, getBladeMoveSet, getLayerById } from "@/data/partsCatalog";
 import {
   ArenaSimulation,
@@ -37,6 +38,7 @@ import { buildStadiumMesh } from "@/engine/StadiumBuilder3D";
 import { createSharedVfxSystem } from "@/engine/VfxSystem3D";
 import { createBattleVFX } from "@/engine/battle-vfx.mjs";
 import { BATTLE_CONFIG } from "@/engine/battleConfig";
+import { BALANCE_CONFIG } from "@/config/balanceConfig";
 import { getDataMove, resolveMoveBannerArt } from "@/engine/moveEngine";
 import {
   DEFAULT_CONTROL_SETTINGS,
@@ -476,12 +478,16 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       const pos = launchTimingPosRef.current;
       const isPerfect = Math.abs(pos - 0.5) <= 0.08;
       const isGood = Math.abs(pos - 0.18) <= 0.09 || Math.abs(pos - 0.82) <= 0.09;
-      const timedPower = isPerfect ? 100 : isGood ? 90 : 75;
-      launchVerdict = isPerfect
-        ? "PERFECT · 100 SPIN"
+      const timedPower = isPerfect
+        ? BALANCE_CONFIG.spin.startPerfect
         : isGood
-        ? "GOOD · 90 SPIN"
-        : "MISS · 75 SPIN";
+        ? BALANCE_CONFIG.spin.startGood
+        : BALANCE_CONFIG.spin.startMiss;
+      launchVerdict = isPerfect
+        ? `PERFECT · ${BALANCE_CONFIG.spin.startPerfect} SPIN`
+        : isGood
+        ? `GOOD · ${BALANCE_CONFIG.spin.startGood} SPIN`
+        : `MISS · ${BALANCE_CONFIG.spin.startMiss} SPIN`;
       launchCfg = { ...p1Launch, power: timedPower };
       setP1Launch(launchCfg);
     }
@@ -1239,7 +1245,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     ].forEach((src) => {
       if (src) {
         const img = new Image();
-        img.src = src;
+        img.src = resolveAssetUrl(src);
       }
     });
 
@@ -2851,10 +2857,10 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           const isPerfect = Math.abs(pos - 0.5) <= 0.08;
           const isGood = Math.abs(pos - 0.18) <= 0.09 || Math.abs(pos - 0.82) <= 0.09;
           launchTimingZoneRef.current.textContent = isPerfect
-            ? "PERFECT · 100"
+            ? `PERFECT · ${BALANCE_CONFIG.spin.startPerfect}`
             : isGood
-            ? "GOOD · 90"
-            : "MISS · 75";
+            ? `GOOD · ${BALANCE_CONFIG.spin.startGood}`
+            : `MISS · ${BALANCE_CONFIG.spin.startMiss}`;
           launchTimingZoneRef.current.style.color = isPerfect
             ? "#facc15"
             : isGood
@@ -5356,8 +5362,15 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           sim.p1.counterLockWindowTimer > 0 ||
           sim.p1.freeCounterTimer > 0 ||
           Boolean(clashCine && clashCine.active);
-        const canDash = (sim.p1.state === "idle" || sim.p1.state === "recover") && (p1Eng >= 25 || sim.p1.freeCounterTimer > 0);
-        const dashPct = strikeWindow ? 100 : Math.min(100, (p1Eng / 25) * 100);
+        const canDash =
+          (sim.p1.state === "idle" || sim.p1.state === "recover") &&
+          sim.p1.dashCooldownTimer <= 0 &&
+          (sim.p1.spin > BALANCE_CONFIG.spin.minActionSpin || sim.p1.freeCounterTimer > 0);
+        const dashPct = strikeWindow
+          ? 100
+          : sim.p1.dashCooldownTimer > 0
+          ? Math.max(0, Math.min(100, (1 - sim.p1.dashCooldownTimer / BALANCE_CONFIG.moves.dashCooldownSec) * 100))
+          : 100;
         const RING_CIRC = 150.8;
 
         const dm = sim.p1.dataMove;
@@ -5851,11 +5864,12 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             {cutscene.image ? (
               <div className="w-[78px] h-[44px] rounded border border-white/25 bg-slate-900/90 overflow-hidden shrink-0">
                 <img
-                  src={cutscene.image}
+                  src={resolveAssetUrl(cutscene.image)}
                   alt={cutscene.bladeName}
                   onError={(e) => {
-                    if (cutscene.fallbackImage && e.currentTarget.src !== cutscene.fallbackImage) {
-                      e.currentTarget.src = cutscene.fallbackImage;
+                    const fallback = resolveAssetUrl(cutscene.fallbackImage);
+                    if (fallback && e.currentTarget.src !== fallback) {
+                      e.currentTarget.src = fallback;
                     }
                   }}
                   className="animate-cutscene-art w-full h-full object-cover"

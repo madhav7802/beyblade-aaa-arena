@@ -25,6 +25,11 @@ import {
   TopActionType,
 } from "@/config/blades/types";
 import { BATTLE_CONFIG } from "@/engine/battleConfig";
+import {
+  BALANCE_CONFIG,
+  BladeBalanceStats,
+  getBladeBalanceStats,
+} from "@/config/balanceConfig";
 import { ClashState, resolveClash, updateTilt } from "@/engine/clash.mjs";
 import { PhysicsEngineWorld } from "@/engine/PhysicsEngineWorld";
 import { LoadedArenaRail, loadArenaMap } from "@/engine/mapLoader";
@@ -158,10 +163,15 @@ export interface BladeState {
   vz: number;
   rpm: number;
   maxRpm: number;
+  spin: number;
+  balance: BladeBalanceStats;
   burstHp: number;
   maxBurstHp: number;
   armourPips: number;
   maxArmourPips: number;
+  armorCooldownTimer: number;
+  dashCooldownTimer: number;
+  knockbackTimer: number;
   r: number;
   m: number;
   tilt: number;
@@ -278,12 +288,28 @@ export interface ArenaSimulation {
   result: MatchResultSummary | null;
 }
 
-export const BLADE_COLLISION_RADIUS = 0.78;
+export const BLADE_COLLISION_RADIUS = BALANCE_CONFIG.physics.topRadius;
 export const BLADE_WIDTH_W = BLADE_COLLISION_RADIUS * 2; // 1.56m
-export const SPEC_TOP_SPEED_MPS = 9 * BLADE_WIDTH_W; // 9 W/s = 14.04 m/s (~4s to cross 35W arena)
-export const SPEC_DASH_SPEED_MPS = 18 * BLADE_WIDTH_W; // 18 W/s = 28.08 m/s for 0.3s
-export const SPEC_RAIL_ATTACH_DIST = 0.6 * BLADE_WIDTH_W; // 0.6 W = 0.936m
-const GRAVITY = 22.0;
+export const SPEC_TOP_SPEED_MPS = BALANCE_CONFIG.physics.baseTopSpeedMps; // 9 W/s = 14.04 m/s (~4s to cross 35W arena)
+export const SPEC_DASH_SPEED_MPS = BALANCE_CONFIG.physics.baseDashSpeedMps; // 18 W/s = 28.08 m/s for 0.3s
+export const SPEC_RAIL_ATTACH_DIST = BALANCE_CONFIG.physics.railAttachBandM; // 0.6 W = 0.936m
+const GRAVITY = BALANCE_CONFIG.physics.gravity;
+
+function setBladeSpin(b: BladeState, nextSpin: number): void {
+  const clamped = Math.max(0, Math.min(BALANCE_CONFIG.spin.max, nextSpin));
+  b.spin = clamped;
+  b.rpm = clamped * BALANCE_CONFIG.spin.rpmDisplayScale;
+}
+
+function addMeter(b: BladeState, rawAmount: number): void {
+  if (rawAmount <= 0) return;
+  const mult =
+    b.spin < BALANCE_CONFIG.meter.lowSpinThreshold
+      ? BALANCE_CONFIG.meter.lowSpinMultiplier
+      : 1.0;
+  b.spirit = Math.min(BALANCE_CONFIG.meter.max, b.spirit + rawAmount * mult);
+  b.spMeter = b.spirit;
+}
 
 export interface ArenaPillar {
   x: number;
@@ -402,7 +428,7 @@ export function createInitialSimulation(
     const rad = (launch.angleDeg * Math.PI) / 180;
     const baseRadius = stadium.dishRadius * 0.56;
     let startX = sideSign * baseRadius * Math.cos(rad * 0.5);
-    let startZ = sideSign * baseRadius * Math.sin(rad * 0.5) + sideSign * 0.7;
+    let startZ = sideSign * baseRadius * Math.sin(rad * 0.5);
     if (mapSpec) {
       const sp = id === "p1" ? mapSpec.spawns[0] : mapSpec.spawns[1];
       const cosR = Math.cos(rad * 0.25);
@@ -418,10 +444,18 @@ export function createInitialSimulation(
 
     const clampedPower = Math.max(35, Math.min(100, launch.power));
     const powerRatio = clampedPower / 100;
-    const radialInward = (1.6 + powerRatio * 2.2) * (stats.bladeClass === "Attack" ? 1.15 : 0.85);
-    const orbitalSpeed = (3.8 + stats.orbitalGrip * 2.2) * powerRatio;
+    const balance = getBladeBalanceStats(build.layerId);
+    const radialInward = (1.6 + powerRatio * 2.2) * 1.0;
+    const orbitalSpeed = (4.2 + balance.speed * 2.2) * powerRatio;
 
-    const initialRpm = Math.round(stats.maxRpm * (0.65 + (clampedPower / 100) * 0.35));
+    const startSpin =
+      clampedPower >= 98
+        ? BALANCE_CONFIG.spin.startPerfect
+        : clampedPower >= 93
+        ? BALANCE_CONFIG.spin.startGood
+        : BALANCE_CONFIG.spin.startMiss;
+    const maxRpmDisplay = BALANCE_CONFIG.spin.max * BALANCE_CONFIG.spin.rpmDisplayScale;
+    const initialRpm = Math.round(startSpin * BALANCE_CONFIG.spin.rpmDisplayScale);
     const boostedBurstHp = Math.round(stats.burstLockStrength * 2.4);
 
     return {
@@ -435,13 +469,18 @@ export function createInitialSimulation(
       vy: -2.2,
       vz: tz * orbitalSpeed - (startZ / len) * radialInward,
       rpm: initialRpm,
-      maxRpm: stats.maxRpm,
+      maxRpm: maxRpmDisplay,
+      spin: startSpin,
+      balance,
       burstHp: boostedBurstHp,
       maxBurstHp: boostedBurstHp,
-      armourPips: 4,
-      maxArmourPips: 4,
+      armourPips: BALANCE_CONFIG.armor.maxPips,
+      maxArmourPips: BALANCE_CONFIG.armor.maxPips,
+      armorCooldownTimer: 0,
+      dashCooldownTimer: 0,
+      knockbackTimer: 0,
       r: BLADE_COLLISION_RADIUS,
-      m: stats.totalMassGrams,
+      m: BALANCE_CONFIG.physics.baseMass * balance.weight,
       tilt: 0,
       tiltV: 0,
       tiltDir: 0,
@@ -457,8 +496,8 @@ export function createInitialSimulation(
       bufferedBackHeld: false,
       bufferedTimer: 0,
       spBufferedTimer: 0,
-      spMeter: 45,
-      spirit: 45,
+      spMeter: BALANCE_CONFIG.meter.initial,
+      spirit: BALANCE_CONFIG.meter.initial,
       specialBuffTimer: 0,
       specialFreezeConsumed: false,
       dodgeCooldownTimer: 0,
@@ -581,77 +620,66 @@ export function computeAiInput(
   const cls = ai.stats.bladeClass;
   const cfg = getBladeCombatConfig(ai.build.layerId);
 
-  let moveX = 0;
-  let moveZ = 0;
-  let action: "dash" | "guard" | "special" | null = null;
-  let backHeld = false;
-  let jump = false;
-  let comboMove: ComboMoveKind | null = null;
-  let dodgeDir: { x: number; z: number } | null = null;
-
-  if (aiR > dishR * 0.77) {
-    moveX = (-ai.x / aiR) * 1.1;
-    moveZ = (-ai.z / aiR) * 1.1;
-  } else if (cls === "Attack") {
-    const tangX = -aimZ * (ai.build.spinDirection === "cw" ? -1 : 1);
-    const tangZ = aimX * (ai.build.spinDirection === "cw" ? -1 : 1);
-    const aggressive = ai.rpm > 520;
-    moveX = aimX * (aggressive ? 1.0 : 0.4) + tangX * 0.35;
-    moveZ = aimZ * (aggressive ? 1.0 : 0.4) + tangZ * 0.35;
-  } else if (cls === "Defense") {
-    moveX = (-ai.x / aiR) * 0.8 + aimX * 0.4;
-    moveZ = (-ai.z / aiR) * 0.8 + aimZ * 0.4;
-  } else if (cls === "Stamina") {
-    const tangX = -ai.z / aiR;
-    const tangZ = ai.x / aiR;
-    if (ai.rpm < target.rpm * 0.85 || cfg.passive.preferCloseDrainAi) {
-      moveX = aimX * 0.75 + tangX * 0.45;
-      moveZ = aimZ * 0.75 + tangZ * 0.45;
-    } else if (aiR > 3.2) {
-      moveX = (-ai.x / aiR) * 0.75 + aimX * 0.42;
-      moveZ = (-ai.z / aiR) * 0.75 + aimZ * 0.42;
-    } else {
-      moveX = tangX * 0.65 + aimX * 0.35;
-      moveZ = tangZ * 0.65 + aimZ * 0.35;
-    }
-  } else {
-    const lead = ai.rpm >= target.rpm * 0.9 || ai.burstHp >= target.burstHp;
-    moveX = lead ? aimX * 0.9 : (-ai.x / aiR) * 0.6 + aimX * 0.4;
-    moveZ = lead ? aimZ * 0.9 : (-ai.z / aiR) * 0.6 + aimZ * 0.4;
-  }
-
-  // AI uses Special, Triangle actions, Dodge & classic Blade Combo Arts
   const p1DoingDash = target.activeAction === "dash" && (target.state === "windup" || target.state === "active");
   const p1DoingGuard = target.activeAction === "guard" && (target.state === "windup" || target.state === "active");
   const p1DoingFeint = target.activeAction === "feint" && (target.state === "windup" || target.state === "active");
 
-  if (ai.spirit >= cfg.actions.special.spiritCost && dist < Math.max(5.6, dishR * 0.34)) {
+  let moveX = 0;
+  let moveZ = 0;
+  let action: "dash" | "guard" | "special" | null = null;
+  let backHeld = false;
+  const jump = false;
+  let comboMove: ComboMoveKind | null = null;
+  let dodgeDir: { x: number; z: number } | null = null;
+
+  if (aiR > dishR * 0.88) {
+    moveX = (-ai.x / aiR) * 1.15;
+    moveZ = (-ai.z / aiR) * 1.15;
+  } else {
+    const leadSec = Math.min(0.28, dist / 26);
+    const ldx = target.x + target.vx * leadSec - ai.x;
+    const ldz = target.z + target.vz * leadSec - ai.z;
+    const lDist = Math.hypot(ldx, ldz) || 1;
+    const lAimX = ldx / lDist;
+    const lAimZ = ldz / lDist;
+    const spinSignAi = ai.build.spinDirection === "cw" ? -1 : 1;
+    const tangX = -lAimZ * spinSignAi;
+    const tangZ = lAimX * spinSignAi;
+    // Balanced tactical cadence (~33-42s average round across all stadiums)
+    const wantOrbit = dist < 8.4 && ai.lastHitAge < 2.25;
+    moveX = wantOrbit ? tangX * 0.86 + lAimX * 0.18 : lAimX * 0.76 + tangX * 0.38;
+    moveZ = wantOrbit ? tangZ * 0.86 + lAimZ * 0.18 : lAimZ * 0.76 + tangZ * 0.38;
+  }
+
+  if (ai.spirit >= BALANCE_CONFIG.moves.ultCost && dist < Math.max(7.2, dishR * 0.36)) {
     action = "special";
-  } else if (ai.counterLockWindowTimer > 0 && ai.counterLockWindowTimer < 0.62 && diff >= 0.55) {
-    comboMove = "counter_lock_intercept";
+  } else if (
+    ai.spMeter >= BALANCE_CONFIG.moves.spCost &&
+    ai.dataMove.phase === "ready" &&
+    ai.dataMove.cooldowns.sp <= 0 &&
+    dist < Math.max(6.8, dishR * 0.34) &&
+    ai.spin > 16
+  ) {
+    comboMove = "signature_art";
   } else if (ai.state === "idle") {
-    if (p1DoingDash && dist < 3.4 && ai.dodgeCooldownTimer <= 0 && ai.spirit >= cfg.actions.dodge.spiritCost && cls === "Stamina" && diff >= 0.6) {
+    if (p1DoingDash && dist < 4.2 && ai.dodgeCooldownTimer <= 0 && diff >= 0.75) {
       dodgeDir = { x: -aimZ, z: aimX };
-    } else if (p1DoingDash && dist < 4.0 && diff >= 0.45) {
+    } else if (p1DoingDash && dist < 4.2 && diff >= 0.55) {
       action = "guard";
-    } else if (p1DoingGuard && dist < 4.0 && diff >= 0.55) {
+    } else if (p1DoingGuard && dist < 4.2 && diff >= 0.55) {
       action = "guard";
       backHeld = true;
-    } else if (p1DoingFeint && ai.spirit >= cfg.actions.dash.spiritCost && dist < 6.0 && diff >= 0.55) {
+    } else if (p1DoingFeint && ai.dashCooldownTimer <= 0 && ai.spin > 14 && dist < 6.5 && diff >= 0.55) {
       action = "dash";
-    } else if (diff >= 0.65 && ai.comboArtCooldown <= 0 && ai.rpm > 380 && dist > 1.8 && dist < 7.5 && ai.lastHitAge > 0.9) {
-      if (cls === "Attack" && dist > 2.8) comboMove = "zigzag_blitz";
-      else if (cls === "Defense" && dist < 4.2 && playerClosingSpeed > 2.2) comboMove = "signature_art";
-      else if ((cls === "Stamina" || cls === "Balance") && dist < 5.0) comboMove = "meteor_strike";
-    } else if (ai.spirit >= cfg.actions.dash.spiritCost && dist > 1.4 && dist < Math.max(5.4, dishR * 0.42) && ai.rpm > 450 && ai.lastHitAge > 0.7) {
+    } else if (ai.dashCooldownTimer <= 0 && dist > 2.4 && dist < 7.4 && ai.spin > 24 && ai.lastHitAge > 2.65) {
       action = "dash";
     }
   }
 
   const mLen = Math.hypot(moveX, moveZ) || 1;
   return {
-    moveX: (moveX / mLen) * (0.72 + diff * 0.38),
-    moveZ: (moveZ / mLen) * (0.72 + diff * 0.38),
+    moveX: (moveX / mLen) * (0.46 + diff * 0.28),
+    moveZ: (moveZ / mLen) * (0.46 + diff * 0.28),
     action,
     backHeld,
     dodgeDir,
@@ -691,16 +719,15 @@ function enterBladeAction(
   if (blade.ringOut || blade.bursted || blade.state === "stunned") return false;
 
   if (action === "dodge") {
-    // Dodge can cancel idle, windup, recover, or even non-special active moves (e.g. guard/dash) for crisp responsiveness
+    // Dodge can cancel idle, windup, recover, or non-special active moves for crisp responsiveness
     const canCancelState =
       blade.activeAction !== "special" &&
       blade.activeAction !== "dodge";
-    if (!canCancelState || blade.dodgeCooldownTimer > 0 || blade.spirit < cfg.actions.dodge.spiritCost) {
+    if (!canCancelState || blade.dodgeCooldownTimer > 0) {
       return false;
     }
-    blade.spirit = Math.max(0, blade.spirit - cfg.actions.dodge.spiritCost);
-    blade.dodgeCooldownTimer = Math.max(0.5, cfg.actions.dodge.cooldownSec * 0.72);
-    blade.invincibleTimer = cfg.actions.dodge.activeSec;
+    blade.dodgeCooldownTimer = BALANCE_CONFIG.moves.dodgeCooldownSec;
+    blade.invincibleTimer = BALANCE_CONFIG.moves.dodgeActiveSec;
     blade.perfectDodgeConsumed = false;
     if (
       cfg.presentation.dodgeTrailPreset === "gold_shield_flash" ||
@@ -711,7 +738,7 @@ function enterBladeAction(
     blade.bufferedAction = null;
     blade.bufferedTimer = 0;
     blade.state = "active";
-    blade.stateTimer = cfg.actions.dodge.activeSec;
+    blade.stateTimer = BALANCE_CONFIG.moves.dodgeActiveSec;
     blade.activeAction = "dodge";
     blade.actionVariant = "neutral";
     blade.actionApplied = false;
@@ -721,9 +748,10 @@ function enterBladeAction(
   if (blade.state !== "idle") return false;
 
   if (action === "special") {
-    if (blade.spirit < cfg.actions.special.spiritCost) return false;
+    if (blade.spirit < BALANCE_CONFIG.moves.ultCost) return false;
     if (sim.elapsed - sim.lastAwakeningTime < 5.0) return false;
-    blade.spirit = Math.max(0, blade.spirit - cfg.actions.special.spiritCost);
+    blade.spirit = Math.max(0, blade.spirit - BALANCE_CONFIG.moves.ultCost);
+    blade.spMeter = blade.spirit;
     specialDrainDealtMap.set(blade, 0);
     sim.lastAwakeningTime = sim.elapsed;
     sim.cinematicTimer = 0.85;
@@ -748,9 +776,12 @@ function enterBladeAction(
 
   if (action === "dash") {
     const isFreeCounter = blade.freeCounterTimer > 0;
-    const cost = isFreeCounter ? 0 : cfg.actions.dash.spiritCost;
-    if (blade.spirit < cost || blade.rpm <= 180) return false;
-    blade.spirit = Math.max(0, blade.spirit - cost);
+    if (!isFreeCounter && blade.dashCooldownTimer > 0) return false;
+    if (blade.spin <= BALANCE_CONFIG.spin.minActionSpin) return false;
+    if (!isFreeCounter) {
+      setBladeSpin(blade, blade.spin - BALANCE_CONFIG.spin.dashCost);
+      blade.dashCooldownTimer = BALANCE_CONFIG.moves.dashCooldownSec;
+    }
     blade.state = "windup";
     blade.stateTimer = Math.min(0.04, cfg.actions.dash.windupSec * 0.45);
     blade.activeAction = "dash";
@@ -840,7 +871,7 @@ export function stepSimulation(
   dt: number,
   p1Input: ControlInput,
   p2Input: ControlInput,
-  options?: { unlimitedPractice?: boolean; pauseRpmDrain?: boolean }
+  options?: { unlimitedPractice?: boolean; pauseRpmDrain?: boolean; skipPhysicsWorldStep?: boolean }
 ): {
   clashes: ClashEvent[];
   triangleCounters: TriangleCounterEvent[];
@@ -925,59 +956,56 @@ export function stepSimulation(
     sim.clashDuel.cooldown = Math.max(0, sim.clashDuel.cooldown - dt);
   }
   if (sim.clashDuel.active) {
-    const dur = Math.max(0.5, sim.clashDuel.duration || 2.2);
-    if (p1Input.strike && !sim.p1.ringOut && !sim.p1.bursted) {
-      sim.clashDuel.p1Presses += 1;
-      const normP1 = sim.clashDuel.timer / dur;
-      const normAi = sim.clashDuel.aiTargetTime / dur;
-      const p1Err = Math.abs(normP1 - 0.5);
-      const aiErr = Math.abs(normAi - 0.5);
-      const dx = sim.p2.x - sim.p1.x;
-      const dz = sim.p2.z - sim.p1.z;
+    const dur = Math.max(0.5, sim.clashDuel.duration || BALANCE_CONFIG.clashDuel.durationSec);
+    const resolveDuel = (winner: BladeState, loser: BladeState, outcome: "win" | "timeout") => {
+      sim.clashDuel.active = false;
+      sim.clashDuel.timer = 0;
+      const dx = loser.x - winner.x;
+      const dz = loser.z - winner.z;
       const d = Math.hypot(dx, dz) || 1;
-      const nx = dx / d;
-      const nz = dz / d;
+      const kb = BALANCE_CONFIG.clashDuel.knockbackSpeed / Math.max(0.4, loser.balance.weight);
+      loser.vx += (dx / d) * kb;
+      loser.vz += (dz / d) * kb;
+      loser.vy = Math.max(loser.vy, 3.0);
+      loser.lastHitAge = 0;
+      loser.knockbackTimer = 0.65;
+      if (!options?.unlimitedPractice) {
+        setBladeSpin(loser, loser.spin - BALANCE_CONFIG.clashDuel.loserSpinLoss);
+      }
+      if (BALANCE_CONFIG.clashDuel.winnerMeterBonus > 0) {
+        addMeter(winner, BALANCE_CONFIG.clashDuel.winnerMeterBonus);
+      }
+      clashDuelEvent = { outcome, owner: winner.id };
+    };
 
-      // Whoever times Space better pushes the other away cleanly
-      if (p1Err <= aiErr || p1Err <= 0.14) {
-        sim.clashDuel.active = false;
-        sim.clashDuel.timer = 0;
-        sim.p1.spMeter = Math.min(100, sim.p1.spMeter + 24);
-        sim.p1.spirit = Math.min(100, sim.p1.spirit + 12);
-        sim.p2.vx += nx * 19.5;
-        sim.p2.vz += nz * 19.5;
-        sim.p2.vy = Math.max(sim.p2.vy, 3.2);
-        if (!options?.unlimitedPractice) {
-          if (sim.p2.armourPips <= 0) {
-            sim.p2.burstHp = 0;
-            sim.p2.bursted = true;
-            sim.p2.vy = 5.4;
-          } else {
-            sim.p2.armourPips -= 1;
-            sim.p2.burstHp = Math.min(sim.p2.burstHp, Math.max(1, (sim.p2.armourPips / 4) * sim.p2.maxBurstHp));
-          }
-        }
-        clashDuelEvent = { outcome: "win", owner: "p1" };
+    if (p1Input.strike && p2Input.strike && !sim.p1.ringOut && !sim.p2.ringOut) {
+      const p1Err = Math.abs(sim.clashDuel.timer / dur - 0.5);
+      const p2Err = Math.abs((sim.clashDuel.timer - 0.01) / dur - 0.5);
+      if (p1Err <= p2Err) resolveDuel(sim.p1, sim.p2, "win");
+      else resolveDuel(sim.p2, sim.p1, "timeout");
+    } else if (p1Input.strike && !sim.p1.ringOut && !sim.p1.bursted) {
+      sim.clashDuel.p1Presses += 1;
+      const p1Err = Math.abs(sim.clashDuel.timer / dur - 0.5);
+      const aiErr = Math.abs(sim.clashDuel.aiTargetTime / dur - 0.5);
+      if (p1Err <= aiErr || p1Err <= BALANCE_CONFIG.clashDuel.sweetSpotCenterTol) {
+        resolveDuel(sim.p1, sim.p2, "win");
       } else {
-        // Missed Space timing early/late -> AI counter-pushes P1 back
-        sim.clashDuel.active = false;
-        sim.clashDuel.timer = 0;
-        sim.p1.vx -= nx * 16.5;
-        sim.p1.vz -= nz * 16.5;
-        sim.p1.vy = Math.max(sim.p1.vy, 2.6);
-        clashDuelEvent = { outcome: "timeout", owner: "p2" };
+        resolveDuel(sim.p2, sim.p1, "timeout");
+      }
+    } else if (p2Input.strike && !sim.p2.ringOut && !sim.p2.bursted) {
+      const p2Err = Math.abs(sim.clashDuel.timer / dur - 0.5);
+      const aiErr = Math.abs(sim.clashDuel.aiTargetTime / dur - 0.5);
+      if (p2Err <= aiErr || p2Err <= BALANCE_CONFIG.clashDuel.sweetSpotCenterTol) {
+        resolveDuel(sim.p2, sim.p1, "timeout");
+      } else {
+        resolveDuel(sim.p1, sim.p2, "win");
       }
     }
+
     if (sim.clashDuel.active) {
       sim.clashDuel.timer = Math.max(0, sim.clashDuel.timer - dt);
       if (sim.clashDuel.timer <= 0) {
-        sim.clashDuel.active = false;
-        const dx = sim.p1.x - sim.p2.x;
-        const dz = sim.p1.z - sim.p2.z;
-        const d = Math.hypot(dx, dz) || 1;
-        sim.p1.vx += (dx / d) * 15.5;
-        sim.p1.vz += (dz / d) * 15.5;
-        clashDuelEvent = { outcome: "timeout", owner: "p2" };
+        resolveDuel(sim.p2, sim.p1, "timeout");
       }
     }
   }
@@ -986,8 +1014,8 @@ export function stepSimulation(
     sim.mapBlocks[bi].p1Cooldown = Math.max(0, sim.mapBlocks[bi].p1Cooldown - dt);
     sim.mapBlocks[bi].p2Cooldown = Math.max(0, sim.mapBlocks[bi].p2Cooldown - dt);
   }
-  const preStepRpm1 = sim.p1.rpm;
-  const preStepRpm2 = sim.p2.rpm;
+  const preStepSpin1 = sim.p1.spin;
+  const preStepSpin2 = sim.p2.spin;
 
   const updateBladeMotion = (b: BladeState, foe: BladeState, input: ControlInput) => {
     const activeLayer = getLayerById(b.build.layerId);
@@ -998,19 +1026,17 @@ export function stepSimulation(
       b.x += b.vx * dt;
       b.y += b.vy * dt;
       b.z += b.vz * dt;
-      b.rpm = Math.max(0, b.rpm - 950 * dt);
+      setBladeSpin(b, b.spin - 24 * dt);
       return;
     }
 
     const isAwakened = b.specialBuffTimer > 0;
-    const rate = isAwakened ? activeCfg.awakening.cooldownRate : 1.0;
+    const rate = 1.0;
 
     b.lastHitAge += dt;
-    if (b.rpm > 200) {
-      const passiveUlt = 2.0 * dt * b.stats.ultimateChargeRate;
-      b.spirit = Math.min(100, b.spirit + passiveUlt);
-      b.spMeter = Math.min(100, b.spMeter + passiveUlt * 2);
-    }
+    b.armorCooldownTimer = Math.max(0, b.armorCooldownTimer - dt);
+    b.dashCooldownTimer = Math.max(0, b.dashCooldownTimer - dt);
+    b.knockbackTimer = Math.max(0, b.knockbackTimer - dt);
     b.specialBuffTimer = Math.max(0, b.specialBuffTimer - dt);
     b.dodgeCooldownTimer = Math.max(0, b.dodgeCooldownTimer - dt * (b.freeCounterTimer > 0 ? 1.5 : 1.0));
     b.dodgeBufferedTimer = Math.max(0, b.dodgeBufferedTimer - dt);
@@ -1648,15 +1674,17 @@ export function stepSimulation(
         const counterTurnBoost = velDotDir < 0 ? 1.28 : 1.0;
         const patternScale = b.patternTimer > 0 ? 0.65 : 1.0;
         const moveSteerScale = getDataMoveSteeringScale(b.dataMove);
+        const kbSteerScale = b.knockbackTimer > 0.25 ? 0.22 : 1.0;
         const steerForce =
-          (input.sharpControl ? 44.0 : 30.0) *
+          (input.sharpControl ? 44.0 : 34.0) *
           (0.65 + (b.stats.orbitalGrip / 1.5) * 0.55) *
           massFactor *
           counterTurnBoost *
           (onFloor ? 1.0 : 0.55) *
           recoverScale *
           patternScale *
-          moveSteerScale;
+          moveSteerScale *
+          kbSteerScale;
         b.vx += dirX * inputMag * steerForce * dt;
         b.vz += dirZ * inputMag * steerForce * dt;
       }
@@ -1675,16 +1703,13 @@ export function stepSimulation(
     b.prevVelX = b.vx;
     b.prevVelZ = b.vz;
 
-    // 6. Floor friction & speed cap
+    // 6. Floor friction & speed cap (uniform across blades; stamina comes from spin drain + stat table)
     const speed = Math.hypot(b.vx, b.vz);
     if (onFloor) {
-      const floorDragScale =
-        (isAwakened ? activeCfg.awakening.floorDragScale : 1.0) *
-        (b.state === "stunned" ? 1.65 : 1.0);
+      const floorDragScale = b.state === "stunned" ? 1.55 : 1.0;
       const drag =
-        (0.28 + b.stats.tipFriction * 0.24) *
+        BALANCE_CONFIG.physics.floorDragBase *
         sim.stadium.floorFrictionMod *
-        (b.stats.bladeClass === "Stamina" ? 0.65 : 1) *
         floorDragScale;
       b.vx *= Math.max(0.1, 1 - drag * dt);
       b.vz *= Math.max(0.1, 1 - drag * dt);
@@ -1698,20 +1723,39 @@ export function stepSimulation(
       sim.stadium.dishRadius,
       b,
       foe,
-      ({ move }) => {
+      ({ move, canRemovePip, markPipRemoved, spinDamageShare }) => {
         if (!options?.unlimitedPractice) {
-          foe.burstHp = Math.max(0, foe.burstHp - move.hit.damage);
-          foe.rpm = Math.max(0, foe.rpm - move.hit.damage * 8);
-          if (move.hit.knockback >= 1.2 || move.hit.damage >= 18) {
-            if (foe.armourPips <= 0) {
-              foe.burstHp = 0;
-            } else {
-              foe.armourPips -= 1;
+          const foeInvuln = foe.invincibleTimer > 0;
+          const guardMult =
+            foe.state === "active" && foe.activeAction === "guard"
+              ? BALANCE_CONFIG.moves.guardMitigation
+              : 1.0;
+          if (!foeInvuln) {
+            const baseSpinDmg =
+              move.type === "ult" ? BALANCE_CONFIG.spin.ultLoss : BALANCE_CONFIG.spin.spLoss;
+            const totalSpinDmg =
+              baseSpinDmg * b.balance.attack * spinDamageShare * guardMult;
+            setBladeSpin(foe, foe.spin - totalSpinDmg);
+            foe.burstHp = Math.max(foe.armourPips > 0 ? 1 : 0, foe.burstHp - move.hit.damage * spinDamageShare * guardMult);
+            foe.knockbackTimer = Math.max(foe.knockbackTimer, 0.55);
+
+            addMeter(b, BALANCE_CONFIG.meter.hitLandedGain * spinDamageShare);
+            addMeter(foe, BALANCE_CONFIG.meter.hitTakenGain * spinDamageShare);
+
+            // SP & ULT remove at most 1 armor pip per use (max once per 3s); Burst only on heavy hit at 0 pips
+            if (canRemovePip && foe.armorCooldownTimer <= 0) {
+              if (foe.armourPips > 0) {
+                foe.armourPips = Math.max(0, foe.armourPips - 1);
+                foe.armorCooldownTimer = BALANCE_CONFIG.armor.pipCooldownSec;
+                markPipRemoved();
+              } else if (!BALANCE_CONFIG.armor.burstOnlyHeavyAtZeroPips || move.hit.knockback >= 1.2) {
+                foe.armourPips = 0;
+                foe.burstHp = 0;
+                foe.bursted = true;
+                foe.vy = 5.4;
+                markPipRemoved();
+              }
             }
-          }
-          if (foe.burstHp <= 0) {
-            foe.bursted = true;
-            foe.vy = 5.4;
           }
         }
         // Section 5: Never stack two hit-stops
@@ -1725,16 +1769,17 @@ export function stepSimulation(
     const activeDataMove = b.dataMove.activeMove;
     const isSpecDash = b.state === "active" && b.activeAction === "dash";
     const isSpecDodge = b.state === "active" && b.activeAction === "dodge";
+    const spdStat = b.balance.speed;
     const baseTopSpeed = isSpecDash
-      ? SPEC_DASH_SPEED_MPS
+      ? BALANCE_CONFIG.physics.baseDashSpeedMps * spdStat
       : isSpecDodge
-      ? 24.5
-      : isAwakened
-      ? Math.max(SPEC_TOP_SPEED_MPS * 1.15, activeCfg.awakening.maxLinearSpeed)
-      : SPEC_TOP_SPEED_MPS;
+      ? 24.5 * spdStat
+      : b.knockbackTimer > 0
+      ? 36.0
+      : BALANCE_CONFIG.physics.baseTopSpeedMps * spdStat;
     const maxLinearSpeed =
       activeDataMove && (b.dataMove.phase === "windup" || b.dataMove.phase === "active")
-        ? Math.max(baseTopSpeed, activeDataMove.motion.speed * 15.0)
+        ? Math.max(baseTopSpeed, activeDataMove.motion.speed * 15.0 * spdStat)
         : baseTopSpeed;
     if (speed > maxLinearSpeed && b.attachedRailIdx === null) {
       b.vx = (b.vx / speed) * maxLinearSpeed;
@@ -1799,8 +1844,7 @@ export function stepSimulation(
         } else {
           const degPerSec = ((b.attachedRailDir * b.railSpeedStored) / Math.max(0.4, rail.radius)) * (180 / Math.PI);
           b.attachedRailDeg += degPerSec * dt;
-          b.spirit = Math.min(100, b.spirit + 10 * dt * b.stats.ultimateChargeRate);
-          b.spMeter = Math.min(100, b.spMeter + 20 * dt * b.stats.ultimateChargeRate);
+          addMeter(b, BALANCE_CONFIG.meter.railGainPerSec * dt);
           b.railDashTimer = Math.max(b.railDashTimer, 0.14);
 
           const reachedEnd =
@@ -2005,8 +2049,8 @@ export function stepSimulation(
     const pocketHit = isAngleInPocket(b.x, b.z, sim.stadium);
 
     if (isMappedArena) {
-      const ringOutImmune = isAwakened && activeCfg.awakening.ringOutImmunity;
-      if (newR >= rimLimit && pocketHit && !ringOutImmune) {
+      const pocketTrigger = newR >= rimLimit && pocketHit;
+      if (pocketTrigger) {
         b.ringOut = true;
         b.vy = Math.max(b.vy, 3.2);
       } else if (!pocketHit && newR >= rimLimit - structTopR) {
@@ -2016,74 +2060,47 @@ export function stepSimulation(
         b.x = nx * (rimLimit - structTopR - 0.02);
         b.z = nz * (rimLimit - structTopR - 0.02);
         if (radialOutSpeed > 0) {
-          const wallResist = (isAwakened && activeCfg.awakening.wallZeroDrain) || b.shieldBuffTimer > 0;
-          const wallRestitution =
-            wallResist && activeCfg.awakening.wallRestitution !== null
-              ? activeCfg.awakening.wallRestitution
-              : 0.80;
+          const wallRestitution = 0.80;
           b.vx -= (1 + wallRestitution) * radialOutSpeed * nx;
           b.vz -= (1 + wallRestitution) * radialOutSpeed * nz;
-          if (!wallResist) {
-            b.rpm = Math.max(
-              0,
-              b.rpm - Math.min(20, radialOutSpeed * 2.0 * activeCfg.passive.wallDrainScale)
-            );
-          }
         }
       }
     } else if (newR >= rimLimit) {
       const nx = b.x / newR;
       const nz = b.z / newR;
       const radialOutSpeed = b.vx * nx + b.vz * nz;
+      const ringOutThreshold = BALANCE_CONFIG.physics.ringOutSpeedThreshold;
       const knockedIntoPocket =
         pocketHit &&
-        b.lastHitAge < 1.1 &&
-        sim.elapsed > 7.0 &&
-        (radialOutSpeed > 11.2 || (b.burstHp < b.maxBurstHp * 0.45 && radialOutSpeed > 7.4));
+        b.lastHitAge < 2.2 &&
+        sim.elapsed > 4.0 &&
+        radialOutSpeed > ringOutThreshold;
       const flyingOverWall =
         sim.stadium.ringOutOpenings > 0 &&
-        b.lastHitAge < 1.1 &&
-        sim.elapsed > 7.0 &&
-        (radialOutSpeed > 11.0 || (b.burstHp < b.maxBurstHp * 0.45 && radialOutSpeed > 7.2)) &&
-        b.y > sim.stadium.bowlDepth + sim.stadium.rimHeight * 1.25;
-      const ringOutImmune = isAwakened && activeCfg.awakening.ringOutImmunity;
-      if (!ringOutImmune && (knockedIntoPocket || flyingOverWall)) {
+        b.lastHitAge < 2.2 &&
+        sim.elapsed > 4.0 &&
+        radialOutSpeed > ringOutThreshold &&
+        b.y > sim.stadium.bowlDepth + sim.stadium.rimHeight * 1.1;
+      if (knockedIntoPocket || flyingOverWall) {
         b.ringOut = true;
         b.vy = Math.max(b.vy, 3.2);
       } else {
         b.x = nx * (rimLimit - 0.03);
         b.z = nz * (rimLimit - 0.03);
         if (radialOutSpeed > 0) {
-          const wallResist = (isAwakened && activeCfg.awakening.wallZeroDrain) || b.shieldBuffTimer > 0;
-          const wallRestitution =
-            wallResist && activeCfg.awakening.wallRestitution !== null
-              ? activeCfg.awakening.wallRestitution
-              : sim.stadium.arenaShape === "steel_cage"
-              ? 0.92
-              : 0.80;
+          const wallRestitution = sim.stadium.arenaShape === "steel_cage" ? 0.92 : 0.80;
           b.vx -= (1 + wallRestitution) * radialOutSpeed * nx;
           b.vz -= (1 + wallRestitution) * radialOutSpeed * nz;
-          if (!wallResist) {
-            b.rpm = Math.max(
-              0,
-              b.rpm - Math.min(22, radialOutSpeed * 2.1 * activeCfg.passive.wallDrainScale)
-            );
-          }
         }
       }
     }
 
-    // 8. RPM spin decay (Spirit builds via Clashes & Combo Arts)
+    // 8. SPIN drain: 1/s divided by stamina
     if (!options?.unlimitedPractice && !options?.pauseRpmDrain) {
-      const lowSpinPenalty = b.rpm < 280 ? 1.42 : b.rpm < 850 ? 1.12 : 1.0;
-      const clampDecayMult = Math.min(1.18, Math.max(0.56, b.stats.spinDecayMultiplier));
-      const classStaminaMult = b.stats.bladeClass === "Stamina" ? 0.78 : 1.0;
-      const decayMult = (isAwakened ? activeCfg.awakening.rpmDecayMult : 1.0) * classStaminaMult;
-      const baseDecay = 12.2 * clampDecayMult * lowSpinPenalty;
-      const moveFrictionDrain = speed * Math.min(1.18, b.stats.tipFriction) * 0.28;
-      b.rpm = Math.max(0, b.rpm - (baseDecay + moveFrictionDrain) * decayMult * dt);
+      const drainPerSec = BALANCE_CONFIG.spin.drainPerSec / Math.max(0.4, b.balance.stamina);
+      setBladeSpin(b, b.spin - drainPerSec * dt);
     } else if (options?.unlimitedPractice) {
-      b.rpm = Math.max(1200, b.rpm);
+      setBladeSpin(b, Math.max(35, b.spin));
     }
 
     // Visual spin integration
@@ -2112,17 +2129,33 @@ export function stepSimulation(
     const b1PreVz = b1.vz;
     const b2PreVx = b2.vx;
     const b2PreVz = b2.vz;
-    const hitSpeed = resolveClash(b1, b2, sim.elapsed, sim.clashState);
+    const clashCfg = {
+      restitution: BALANCE_CONFIG.physics.clashRestitution,
+      minHitSpeed: BALANCE_CONFIG.physics.clashMinHitSpeed,
+      hitCooldown: BALANCE_CONFIG.physics.clashCooldownSec,
+      maxSpeed: 32,
+      maxTilt: 0.42,
+      tiltKick: 0.36,
+      spring: 105,
+      damping: 12,
+      step: 1 / 120,
+    };
+    const hitSpeed = resolveClash(b1, b2, sim.elapsed, sim.clashState, clashCfg);
     if (hitSpeed > 0) {
+      b1.knockbackTimer = Math.max(b1.knockbackTimer, hitSpeed >= 4.0 ? 0.55 : 0.25);
+      b2.knockbackTimer = Math.max(b2.knockbackTimer, hitSpeed >= 4.0 ? 0.55 : 0.25);
       const kb1 = getDataMoveKnockbackScale(b1.dataMove);
       const kb2 = getDataMoveKnockbackScale(b2.dataMove);
-      if (kb1 < 1) {
-        b1.vx = b1PreVx + (b1.vx - b1PreVx) * kb1;
-        b1.vz = b1PreVz + (b1.vz - b1PreVz) * kb1;
+      const boost: number = BALANCE_CONFIG.physics.clashKnockbackBoost;
+      if (kb1 !== 1 || boost !== 1) {
+        const s1 = kb1 * boost;
+        b1.vx = b1PreVx + (b1.vx - b1PreVx) * s1;
+        b1.vz = b1PreVz + (b1.vz - b1PreVz) * s1;
       }
-      if (kb2 < 1) {
-        b2.vx = b2PreVx + (b2.vx - b2PreVx) * kb2;
-        b2.vz = b2PreVz + (b2.vz - b2PreVz) * kb2;
+      if (kb2 !== 1 || boost !== 1) {
+        const s2 = kb2 * boost;
+        b2.vx = b2PreVx + (b2.vx - b2PreVx) * s2;
+        b2.vz = b2PreVz + (b2.vz - b2PreVz) * s2;
       }
     }
     b1.tiltX = b1.tilt * Math.sin(b1.tiltDir);
@@ -2250,11 +2283,26 @@ export function stepSimulation(
         p1Act === "signature_art" ||
         p2Act === "signature_art";
 
-          const ultGain = Math.min(14, hitSpeed * 1.15) + 8;
-          b1.spirit = Math.min(100, b1.spirit + ultGain * b1.stats.ultimateChargeRate);
-          b2.spirit = Math.min(100, b2.spirit + ultGain * b2.stats.ultimateChargeRate);
-          b1.spMeter = Math.min(100, b1.spMeter + ultGain * 2 * b1.stats.ultimateChargeRate);
-          b2.spMeter = Math.min(100, b2.spMeter + ultGain * 2 * b2.stats.ultimateChargeRate);
+      const p1AttackingPre = p1Act === "dash" || p1Act === "special" || b1.dataMove.phase === "active";
+      const p2AttackingPre = p2Act === "dash" || p2Act === "special" || b2.dataMove.phase === "active";
+      const p1Closing = b1PreVx * normX + b1PreVz * normZ;
+      const p2Closing = -(b2PreVx * normX + b2PreVz * normZ);
+      if (p1AttackingPre === p2AttackingPre && Math.abs(p1Closing - p2Closing) < 0.35) {
+        // Symmetrical head-on clash: both blades land and earn +10 meter
+        addMeter(b1, BALANCE_CONFIG.meter.hitLandedGain);
+        addMeter(b2, BALANCE_CONFIG.meter.hitLandedGain);
+      } else {
+        const p1ScoredHit =
+          (p1AttackingPre && !p2AttackingPre) ||
+          (p1AttackingPre === p2AttackingPre && p1Closing > p2Closing);
+        if (p1ScoredHit) {
+          addMeter(b1, BALANCE_CONFIG.meter.hitLandedGain);
+          addMeter(b2, BALANCE_CONFIG.meter.hitTakenGain);
+        } else {
+          addMeter(b2, BALANCE_CONFIG.meter.hitLandedGain);
+          addMeter(b1, BALANCE_CONFIG.meter.hitTakenGain);
+        }
+      }
 
       let p1DmgTakenScale = p1Invincible ? 0.0 : b1.shieldBuffTimer > 0 ? p1Cfg.passive.shieldMitigation : 1.0;
       let p2DmgTakenScale = p2Invincible ? 0.0 : b2.shieldBuffTimer > 0 ? p2Cfg.passive.shieldMitigation : 1.0;
@@ -2280,8 +2328,9 @@ export function stepSimulation(
       if (p1Act === "guard" && p2Act === "dash") {
         p1DmgTakenScale *= 1 - p1Cfg.actions.guard.dmgReduction;
         reflectTo2Ratio += p1Cfg.actions.guard.counterReflectRatio;
-        b2.vx += cNx * p1Cfg.actions.guard.recoilImpulse;
-        b2.vz += cNz * p1Cfg.actions.guard.recoilImpulse;
+        const recoil = p1Cfg.actions.guard.recoilImpulse / Math.max(0.4, b2.balance.weight);
+        b2.vx += cNx * recoil;
+        b2.vz += cNz * recoil;
         b2.state = "stunned";
         b2.stateTimer = p1Cfg.actions.guard.stunInflictSec;
         b2.activeAction = null;
@@ -2289,22 +2338,21 @@ export function stepSimulation(
       } else if (p2Act === "guard" && p1Act === "dash") {
         p2DmgTakenScale *= 1 - p2Cfg.actions.guard.dmgReduction;
         reflectTo1Ratio += p2Cfg.actions.guard.counterReflectRatio;
-        b1.vx -= cNx * p2Cfg.actions.guard.recoilImpulse;
-        b1.vz -= cNz * p2Cfg.actions.guard.recoilImpulse;
+        const recoil = p2Cfg.actions.guard.recoilImpulse / Math.max(0.4, b1.balance.weight);
+        b1.vx -= cNx * recoil;
+        b1.vz -= cNz * recoil;
         b1.state = "stunned";
         b1.stateTimer = p2Cfg.actions.guard.stunInflictSec;
         b1.activeAction = null;
         triangleCounters.push({ winner: "p2", loser: "p1", outcome: "GUARD_BLOCKED_DASH", x: cx, y: cy, z: cz });
       } else if (p1Act === "feint" && p2Act === "guard") {
         p1DmgDealtScale *= p1Cfg.actions.feint.guardBreakDmgMult;
-        b1.rpm = Math.min(b1.maxRpm, b1.rpm + p1Cfg.actions.feint.rpmRestore);
         b2.state = "stunned";
         b2.stateTimer = p1Cfg.actions.feint.stunInflictSec;
         b2.activeAction = null;
         triangleCounters.push({ winner: "p1", loser: "p2", outcome: "FEINT_BROKE_GUARD", x: cx, y: cy, z: cz });
       } else if (p2Act === "feint" && p1Act === "guard") {
         p2DmgDealtScale *= p2Cfg.actions.feint.guardBreakDmgMult;
-        b2.rpm = Math.min(b2.maxRpm, b2.rpm + p2Cfg.actions.feint.rpmRestore);
         b1.state = "stunned";
         b1.stateTimer = p2Cfg.actions.feint.stunInflictSec;
         b1.activeAction = null;
@@ -2323,107 +2371,79 @@ export function stepSimulation(
         triangleCounters.push({ winner: "p2", loser: "p1", outcome: "DASH_CAUGHT_FEINT", x: cx, y: cy, z: cz });
       } else {
         if (p1Act === "guard") {
-          p1DmgTakenScale *= 1 - p1Cfg.actions.guard.dmgReduction * 0.65;
+          p1DmgTakenScale *= 1 - BALANCE_CONFIG.moves.guardMitigation;
         } else if (p1Act === "dash") {
           const dv1 = getDashVariantConfig(p1Cfg.actions.dash, b1.actionVariant);
-          p1DmgDealtScale *= dv1.dmgMult;
-          b2.vx += cNx * (dv1.knockbackMult - 1) * 3.5;
-          b2.vz += cNz * (dv1.knockbackMult - 1) * 3.5;
-          if (dv1.rpmSteal && dv1.rpmSteal > 0) applyCappedSpecialRpmDrain(b1, b2, dv1.rpmSteal);
+          const kbPush = ((dv1.knockbackMult - 1) * 3.5) / Math.max(0.4, b2.balance.weight);
+          b2.vx += cNx * kbPush;
+          b2.vz += cNz * kbPush;
         }
         if (p2Act === "guard") {
-          p2DmgTakenScale *= 1 - p2Cfg.actions.guard.dmgReduction * 0.65;
+          p2DmgTakenScale *= 1 - BALANCE_CONFIG.moves.guardMitigation;
         } else if (p2Act === "dash") {
           const dv2 = getDashVariantConfig(p2Cfg.actions.dash, b2.actionVariant);
-          p2DmgDealtScale *= dv2.dmgMult;
-          b1.vx -= cNx * (dv2.knockbackMult - 1) * 3.5;
-          b1.vz -= cNz * (dv2.knockbackMult - 1) * 3.5;
-          if (dv2.rpmSteal && dv2.rpmSteal > 0) applyCappedSpecialRpmDrain(b2, b1, dv2.rpmSteal);
+          const kbPush = ((dv2.knockbackMult - 1) * 3.5) / Math.max(0.4, b1.balance.weight);
+          b1.vx -= cNx * kbPush;
+          b1.vz -= cNz * kbPush;
         }
       }
 
-      if (p1Awk && p1Cfg.awakening.clashHitPopVy > 0) b2.vy = Math.max(b2.vy, p1Cfg.awakening.clashHitPopVy);
-      if (p2Awk && p2Cfg.awakening.clashHitPopVy > 0) b1.vy = Math.max(b1.vy, p2Cfg.awakening.clashHitPopVy);
+      const impactEnergy = (hitSpeed * 1.15 + Math.abs(b1.spin - b2.spin) * 0.05) * (isDashClash ? 1.42 : 1.0);
+      const impactForceNorm = Math.min(1.6, impactEnergy / 9.2);
+      const isHeavyHit =
+        impactForceNorm >= BALANCE_CONFIG.armor.heavyHitMinForce ||
+        hitSpeed >= BALANCE_CONFIG.armor.heavyHitMinSpeed;
+      const isStrongClash =
+        impactForceNorm >= BATTLE_CONFIG.clashCinematic.strongImpactThreshold || hitSpeed >= 5.8;
 
-      const getAwkGuard = (self: BladeState, foe: BladeState, awk: boolean, cfg: BladeCombatConfig) => {
-        if (!awk) return 1.0;
-        if (cfg.awakening.stanceConditionalBalance) {
-          return self.rpm < foe.rpm ? cfg.awakening.guardMitigation : 1.0;
-        }
-        return cfg.awakening.guardMitigation;
-      };
-      const getAwkBoost = (self: BladeState, foe: BladeState, awk: boolean, cfg: BladeCombatConfig) => {
-        if (!awk) return 1.0;
-        if (cfg.awakening.stanceConditionalBalance) {
-          return self.rpm >= foe.rpm ? cfg.awakening.damageBoostMult : 1.0;
-        }
-        return cfg.awakening.damageBoostMult;
-      };
-
-      const impactEnergy = (hitSpeed * 1.15 + Math.abs(b1.rpm - b2.rpm) * 0.0028) * (isDashClash ? 1.42 : 1.0);
-      const dmgToB1 =
-        impactEnergy *
-        (b2.stats.attackForce / Math.max(40, b1.stats.defenseGuard)) *
-        (sameSpin ? 1.0 : 1.18) *
-        p1DmgTakenScale *
-        p2DmgDealtScale *
-        getAwkGuard(b1, b2, p1Awk, p1Cfg) *
-        getAwkBoost(b2, b1, p2Awk, p2Cfg);
-      const dmgToB2 =
-        impactEnergy *
-        (b1.stats.attackForce / Math.max(40, b2.stats.defenseGuard)) *
-        (sameSpin ? 1.0 : 1.18) *
-        p2DmgTakenScale *
-        p1DmgDealtScale *
-        getAwkGuard(b2, b1, p2Awk, p2Cfg) *
-        getAwkBoost(b1, b2, p1Awk, p1Cfg);
+      // Spin damage: Light hit -3, Heavy hit -6, multiplied by attacker Attack stat
+      const baseSpinHit = isHeavyHit
+        ? BALANCE_CONFIG.spin.heavyHitLoss
+        : BALANCE_CONFIG.spin.lightHitLoss;
+      const dmgToB1 = baseSpinHit * b2.balance.attack * p1DmgTakenScale * p2DmgDealtScale;
+      const dmgToB2 = baseSpinHit * b1.balance.attack * p2DmgTakenScale * p1DmgDealtScale;
 
       let isBurst = false;
+      const isCounterBurst = false;
       if (!options?.unlimitedPractice && !options?.pauseRpmDrain) {
-        let burstLoss1 = dmgToB1 * 0.19;
-        let burstLoss2 = dmgToB2 * 0.19;
-        if (reflectTo2Ratio > 0) burstLoss2 += burstLoss1 * reflectTo2Ratio;
-        if (reflectTo1Ratio > 0) burstLoss1 += burstLoss2 * reflectTo1Ratio;
-        if (p1Cfg.passive.shieldCounterReflect && (b1.shieldBuffTimer > 0 || p1Awk)) burstLoss2 += burstLoss1 * 0.30;
-        if (p2Cfg.passive.shieldCounterReflect && (b2.shieldBuffTimer > 0 || p2Awk)) burstLoss1 += burstLoss2 * 0.30;
+        let finalLoss1 = dmgToB1;
+        let finalLoss2 = dmgToB2;
+        if (reflectTo2Ratio > 0) finalLoss2 += dmgToB1 * reflectTo2Ratio;
+        if (reflectTo1Ratio > 0) finalLoss1 += dmgToB2 * reflectTo1Ratio;
 
-        b1.burstHp = Math.max(0, b1.burstHp - burstLoss1);
-        b2.burstHp = Math.max(0, b2.burstHp - burstLoss2);
-        b1.rpm = Math.max(0, b1.rpm - (7.5 + dmgToB1 * 1.95) * p1DmgTakenScale);
-        b2.rpm = Math.max(0, b2.rpm - (7.5 + dmgToB2 * 1.95) * p2DmgTakenScale);
+        setBladeSpin(b1, b1.spin - finalLoss1);
+        setBladeSpin(b2, b2.spin - finalLoss2);
+        b1.burstHp = Math.max(b1.armourPips > 0 ? 1 : 0, b1.burstHp - finalLoss1 * 2.2);
+        b2.burstHp = Math.max(b2.armourPips > 0 ? 1 : 0, b2.burstHp - finalLoss2 * 2.2);
 
-        if (!sameSpin && !p1Cfg.passive.spinEqualizationOptOut && !p2Cfg.passive.spinEqualizationOptOut) {
-          if (b1.rpm < b2.rpm * 0.80 && b1.rpm > 140) {
-            const eq1 = Math.min(5, (b2.rpm - b1.rpm) * 0.02);
-            b1.rpm = Math.min(b1.maxRpm, b1.rpm + eq1);
-            b2.rpm = Math.max(0, b2.rpm - eq1 * 0.5);
-          } else if (b2.rpm < b1.rpm * 0.80 && b2.rpm > 140) {
-            const eq2 = Math.min(5, (b1.rpm - b2.rpm) * 0.02);
-            b2.rpm = Math.min(b2.maxRpm, b2.rpm + eq2);
-            b1.rpm = Math.max(0, b1.rpm - eq2 * 0.5);
+        // ARMOR: 4 pips. A heavy hit removes 1, max once per 3s. Burst only on a heavy hit at 0 pips.
+        if (isHeavyHit) {
+          if (b1.invincibleTimer <= 0 && b1.armorCooldownTimer <= 0) {
+            if (b1.armourPips <= 0) {
+              b1.burstHp = 0;
+              b1.bursted = true;
+              b1.vy = 5.4;
+              isBurst = true;
+            } else {
+              b1.armourPips -= BALANCE_CONFIG.armor.pipLossPerHeavyHit;
+              b1.armorCooldownTimer = BALANCE_CONFIG.armor.pipCooldownSec;
+            }
+          }
+          if (b2.invincibleTimer <= 0 && b2.armorCooldownTimer <= 0) {
+            if (b2.armourPips <= 0) {
+              b2.burstHp = 0;
+              b2.bursted = true;
+              b2.vy = 5.4;
+              isBurst = true;
+            } else {
+              b2.armourPips -= BALANCE_CONFIG.armor.pipLossPerHeavyHit;
+              b2.armorCooldownTimer = BALANCE_CONFIG.armor.pipCooldownSec;
+            }
           }
         }
-
-        const applyClashSteal = (thief: BladeState, victim: BladeState, thiefAwk: boolean, cfg: BladeCombatConfig) => {
-          if (thiefAwk && cfg.awakening.auraStealClashRpm > 0) {
-            applyCappedSpecialRpmDrain(thief, victim, cfg.awakening.auraStealClashRpm);
-            if (cfg.awakening.auraStealClashBurstRatio > 0) {
-              thief.burstHp = Math.min(thief.maxBurstHp, thief.burstHp + thief.maxBurstHp * cfg.awakening.auraStealClashBurstRatio);
-            }
-          } else if (!sameSpin && cfg.passive.baseContactStealRpm > 0) {
-            const steal = Math.min(victim.rpm, cfg.passive.baseContactStealRpm);
-            thief.rpm = Math.min(thief.maxRpm, thief.rpm + steal);
-            victim.rpm = Math.max(0, victim.rpm - steal * 0.5);
-          }
-        };
-        applyClashSteal(b1, b2, p1Awk, p1Cfg);
-        applyClashSteal(b2, b1, p2Awk, p2Cfg);
-
-        if (b1.burstHp <= 0) { b1.bursted = true; b1.vy = 5.4; isBurst = true; }
-        if (b2.burstHp <= 0) { b2.bursted = true; b2.vy = 5.4; isBurst = true; }
       }
 
-      if (b1.bursted && !sim.finished) {
+      if (b1.bursted && !sim.finished && !options?.skipPhysicsWorldStep) {
         sim.physicsWorld.spawnBurstParts(
           b1.x,
           b1.y,
@@ -2432,7 +2452,7 @@ export function stepSimulation(
           parseInt(getLayerById(b1.build.layerId).emissiveColor.replace("#", ""), 16) || 0xfacc15
         );
       }
-      if (b2.bursted && !sim.finished) {
+      if (b2.bursted && !sim.finished && !options?.skipPhysicsWorldStep) {
         sim.physicsWorld.spawnBurstParts(
           b2.x,
           b2.y,
@@ -2442,63 +2462,16 @@ export function stepSimulation(
         );
       }
 
-      const impactForceNorm = Math.min(1.6, impactEnergy / 9.2);
-      const isHeavyHit = impactForceNorm >= BATTLE_CONFIG.heavyHit.impactForceThreshold || hitSpeed >= 4.4;
-      const isStrongClash = !isBurst && (impactForceNorm >= BATTLE_CONFIG.clashCinematic.strongImpactThreshold || hitSpeed >= 5.8);
-
-      // Section 2 Armour + Counter Burst (attacking on very low armour can break your own top)
-      let isCounterBurst = false;
-      const p1Attacking = p1Act === "dash" || p1Act === "special" || b1.dataMove.phase === "active";
-      const p2Attacking = p2Act === "dash" || p2Act === "special" || b2.dataMove.phase === "active";
-      if (!isBurst && !options?.unlimitedPractice && !options?.pauseRpmDrain) {
-        if (p1Attacking && b1.armourPips <= 1 && (b1.armourPips === 0 || p2Act === "guard" || (isHeavyHit && dmgToB1 >= 4.2))) {
-          b1.armourPips = 0;
-          b1.burstHp = 0;
-          b1.bursted = true;
-          b1.vy = 5.8;
-          isBurst = true;
-          isCounterBurst = true;
-        } else if (p2Attacking && b2.armourPips <= 1 && (b2.armourPips === 0 || p1Act === "guard" || (isHeavyHit && dmgToB2 >= 4.2))) {
-          b2.armourPips = 0;
-          b2.burstHp = 0;
-          b2.bursted = true;
-          b2.vy = 5.8;
-          isBurst = true;
-          isCounterBurst = true;
-        }
-      }
-      if (isHeavyHit && !isBurst && !options?.unlimitedPractice && !options?.pauseRpmDrain) {
-        if (b1.invincibleTimer <= 0 && dmgToB1 >= 4.0) {
-          if (b1.armourPips <= 0) {
-            b1.burstHp = 0;
-            b1.bursted = true;
-            b1.vy = 5.4;
-            isBurst = true;
-          } else {
-            b1.armourPips -= 1;
-          }
-        }
-        if (b2.invincibleTimer <= 0 && dmgToB2 >= 4.0) {
-          if (b2.armourPips <= 0) {
-            b2.burstHp = 0;
-            b2.bursted = true;
-            b2.vy = 5.4;
-            isBurst = true;
-          } else {
-            b2.armourPips -= 1;
-          }
-        }
-      }
-
-      // Section 2 Clash Lock: whoever times Space better pushes the other away
+      // CLASH DUEL: 8s cooldown
       if (isHeavyHit && !isBurst && !sim.clashDuel.active && sim.clashDuel.cooldown <= 0 && !options?.unlimitedPractice) {
         sim.clashDuel.active = true;
-        sim.clashDuel.duration = 2.2;
-        sim.clashDuel.timer = 2.2;
-        sim.clashDuel.cooldown = 8.0;
+        sim.clashDuel.duration = BALANCE_CONFIG.clashDuel.durationSec;
+        sim.clashDuel.timer = BALANCE_CONFIG.clashDuel.durationSec;
+        sim.clashDuel.cooldown = BALANCE_CONFIG.clashDuel.cooldownSec;
         sim.clashDuel.p1Presses = 0;
         sim.clashDuel.targetPresses = 1;
-        sim.clashDuel.aiTargetTime = 1.1 + (Math.random() > 0.5 ? 1 : -1) * 0.34;
+        sim.clashDuel.aiTargetTime =
+          BALANCE_CONFIG.clashDuel.durationSec * 0.5 + (Math.random() > 0.5 ? 1 : -1) * 0.34;
       }
 
       // Classic 0.8s Counter Ring window opens on heavy incoming hits (with 3.0s cooldown)
@@ -2553,7 +2526,13 @@ export function stepSimulation(
       b2.lastHitAge = 0;
 
       const attackerId: "p1" | "p2" =
-        p1Attacking && !p2Attacking ? "p1" : p2Attacking && !p1Attacking ? "p2" : dmgToB2 >= dmgToB1 ? "p1" : "p2";
+        p1AttackingPre && !p2AttackingPre
+          ? "p1"
+          : p2AttackingPre && !p1AttackingPre
+          ? "p2"
+          : dmgToB2 >= dmgToB1
+          ? "p1"
+          : "p2";
       const attackerColorHex = (attackerId === "p1" ? b1 : b2).build.customColours?.emissive ?? (attackerId === "p1" ? p1Layer : p2Layer).emissiveColor;
       clashes.push({
         x: cx,
@@ -2575,22 +2554,24 @@ export function stepSimulation(
   }
 
   if (options?.pauseRpmDrain) {
-    sim.p1.rpm = Math.max(sim.p1.rpm, preStepRpm1);
-    sim.p2.rpm = Math.max(sim.p2.rpm, preStepRpm2);
+    setBladeSpin(sim.p1, Math.max(sim.p1.spin, preStepSpin1));
+    setBladeSpin(sim.p2, Math.max(sim.p2.spin, preStepSpin2));
   }
 
-  // Step integrated cannon-es 3D rigid-body world (debris shards, burst parts & rigid obstacles)
-  sim.physicsWorld.syncAndStep(
-    dt,
-    { x: b1.x, y: b1.y, z: b1.z, vx: b1.vx, vy: b1.vy, vz: b1.vz, rpm: b1.rpm, spinDir: b1.build.spinDirection, tilt: b1.tilt },
-    { x: b2.x, y: b2.y, z: b2.z, vx: b2.vx, vy: b2.vy, vz: b2.vz, rpm: b2.rpm, spinDir: b2.build.spinDirection, tilt: b2.tilt }
-  );
+  // Step integrated cannon-es 3D rigid-body world (skipped in headless bot sims)
+  if (!options?.skipPhysicsWorldStep) {
+    sim.physicsWorld.syncAndStep(
+      dt,
+      { x: b1.x, y: b1.y, z: b1.z, vx: b1.vx, vy: b1.vy, vz: b1.vz, rpm: b1.rpm, spinDir: b1.build.spinDirection, tilt: b1.tilt },
+      { x: b2.x, y: b2.y, z: b2.z, vx: b2.vx, vy: b2.vy, vz: b2.vz, rpm: b2.rpm, spinDir: b2.build.spinDirection, tilt: b2.tilt }
+    );
+  }
 
   // 10. Win / Finish evaluation
   if (!options?.unlimitedPractice) {
-    const spinOutRpm = BATTLE_CONFIG.spinFinish.spinOutRpmThreshold;
-    const p1Dead = b1.ringOut || b1.bursted || b1.rpm <= spinOutRpm;
-    const p2Dead = b2.ringOut || b2.bursted || b2.rpm <= spinOutRpm;
+    const spinOutThresh = BALANCE_CONFIG.spin.spinOutThreshold;
+    const p1Dead = b1.ringOut || b1.bursted || b1.spin <= spinOutThresh;
+    const p2Dead = b2.ringOut || b2.bursted || b2.spin <= spinOutThresh;
 
     if (p1Dead || p2Dead) {
       let winner: "p1" | "p2" | "draw" = "draw";
@@ -2602,7 +2583,16 @@ export function stepSimulation(
         winner = "p1";
         finishType = b2.bursted ? "BURST_FINISH" : b2.ringOut ? "RING_OUT" : "SPIN_FINISH";
       } else {
-        winner = b1.rpm > b2.rpm ? "p1" : b2.rpm > b1.rpm ? "p2" : "draw";
+        winner =
+          b1.rpm > b2.rpm
+            ? "p1"
+            : b2.rpm > b1.rpm
+            ? "p2"
+            : preStepSpin1 > preStepSpin2
+            ? "p1"
+            : preStepSpin2 > preStepSpin1
+            ? "p2"
+            : "draw";
         finishType = b1.bursted || b2.bursted ? "BURST_FINISH" : b1.ringOut || b2.ringOut ? "RING_OUT" : "SPIN_FINISH";
       }
       sim.finished = true;

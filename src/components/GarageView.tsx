@@ -17,6 +17,7 @@ import {
 import { BladePreview3D } from "@/components/BladePreview3D";
 import { upgradeStat } from "@/store/gameState";
 import { Coins, Lock, RotateCw, Shield, Sparkles, Swords, Wrench, Zap } from "lucide-react";
+import { resolveAssetUrl } from "@/config/assets";
 
 interface GarageViewProps {
   save: CareerSaveData;
@@ -260,7 +261,7 @@ export const GarageView: React.FC<GarageViewProps> = ({ save, onUpdateSave }) =>
                     <div className="flex items-center gap-2.5">
                       {layer.emblemTexture ? (
                         <img
-                          src={layer.emblemTexture}
+                          src={resolveAssetUrl(layer.emblemTexture)}
                           alt={layer.name}
                           className="w-10 h-10 rounded-lg object-cover border border-slate-700"
                         />
@@ -302,7 +303,7 @@ export const GarageView: React.FC<GarageViewProps> = ({ save, onUpdateSave }) =>
                   {layer.cutsceneImage && (
                     <div className="relative h-14 rounded-lg overflow-hidden border border-slate-800">
                       <img
-                        src={layer.cutsceneImage}
+                        src={resolveAssetUrl(layer.cutsceneImage)}
                         alt={`${layer.name} Spirit Cutscene`}
                         className="w-full h-full object-cover opacity-80"
                       />

@@ -1,6 +1,8 @@
+import { BALANCE_CONFIG } from "@/config/balanceConfig";
+
 /**
  * Unified Battle Thresholds, Physics Constants & Cinematic Timings.
- * Single source of truth for Arena gameplay, VFX, hit-stop, clash cinematics, and finishes.
+ * Combat balance numbers live cleanly in src/config/balanceConfig.ts.
  */
 export const BATTLE_CONFIG = {
   movement: {
@@ -34,7 +36,7 @@ export const BATTLE_CONFIG = {
     arrowBobSpeed: 5.2,
   },
   heavyHit: {
-    impactForceThreshold: 0.40,
+    impactForceThreshold: BALANCE_CONFIG.armor.heavyHitMinForce,
     hitStopSec: 0.085,
     quickZoomDelta: 9.0,
     quickZoomDurationSec: 0.32,
@@ -81,7 +83,7 @@ export const BATTLE_CONFIG = {
     criticalDurationSec: 0.80,
   },
   spinFinish: {
-    spinOutRpmThreshold: 0,
+    spinOutRpmThreshold: BALANCE_CONFIG.spin.spinOutThreshold,
     bannerSlideMs: 1000,
     resultsDelayMs: 1350,
   },

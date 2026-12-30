@@ -1,6 +1,7 @@
 # Dependencies & build output
 node_modules/
 dist/
+dist-single/
 .vite/
 
 # Local caches, env secrets & logs

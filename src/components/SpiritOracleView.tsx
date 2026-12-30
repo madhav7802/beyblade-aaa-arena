@@ -13,6 +13,7 @@ import {
 import { getBladeMoveSet, getDiscById, getLayerById, getTipById } from "@/data/partsCatalog";
 import { getCyberEnvironment } from "@/engine/ArenaEnvironment";
 import { enhanceBeastGlbScene } from "@/engine/BeastSpiritVFX";
+import { resolveAssetUrl } from "@/config/assets";
 import { Sparkles, Swords, RotateCcw, Loader2, ShieldAlert } from "lucide-react";
 
 interface SpiritOracleViewProps {
@@ -213,7 +214,7 @@ export const SpiritOracleView: React.FC<SpiritOracleViewProps> = ({
     let cancelled = false;
 
     const loader = new GLTFLoader();
-    void loader.loadAsync(oracleResult.config.beast.glbUrl).then((gltf) => {
+    void loader.loadAsync(resolveAssetUrl(oracleResult.config.beast.glbUrl)).then((gltf) => {
       if (cancelled) return;
       const enhanced = enhanceBeastGlbScene(gltf.scene, {
         emissiveHex: rimHex,

@@ -11,6 +11,7 @@ import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { BladeBuild } from "@/types/game";
 import { computeBuildPhysics, getLayerById } from "@/data/partsCatalog";
 import { TOP_VFX_CONFIG } from "@/config/vfxConfig";
+import { resolveAssetUrl } from "@/config/assets";
 import { createBlade3DRig } from "@/engine/BladeModel3D";
 import { createBeastSpiritRig, getBladeVfxTheme } from "@/engine/BeastSpiritVFX";
 import {
@@ -269,7 +270,7 @@ export const BladePreview3D: React.FC<BladePreview3DProps> = ({
     if (activeGlbUrl) {
       const loader = new GLTFLoader();
       loader.load(
-        activeGlbUrl,
+        resolveAssetUrl(activeGlbUrl),
         (gltf) => {
           rig.root.visible = false;
           const obj = gltf.scene;

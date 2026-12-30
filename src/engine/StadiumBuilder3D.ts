@@ -4,16 +4,18 @@ import { Reflector } from "three/examples/jsm/objects/Reflector.js";
 import { StadiumConfig } from "@/types/game";
 import { getDishHeight, getStadiumPillars, isAngleInPocket } from "@/engine/BattlePhysics";
 import { loadArenaMap } from "@/engine/mapLoader";
+import { resolveAssetUrl } from "@/config/assets";
 
 const stadiumGltfLoader = new GLTFLoader();
 const stadiumGlbCache = new Map<string, Promise<THREE.Group | null>>();
 
 function loadStadiumAssetGlb(url: string): Promise<THREE.Group | null> {
-  if (!stadiumGlbCache.has(url)) {
+  const resolved = resolveAssetUrl(url);
+  if (!stadiumGlbCache.has(resolved)) {
     stadiumGlbCache.set(
-      url,
+      resolved,
       stadiumGltfLoader
-        .loadAsync(url)
+        .loadAsync(resolved)
         .then((gltf) => {
           gltf.scene.traverse((obj) => {
             if ((obj as THREE.Mesh).isMesh) {
@@ -33,7 +35,7 @@ function loadStadiumAssetGlb(url: string): Promise<THREE.Group | null> {
         .catch(() => null)
     );
   }
-  return stadiumGlbCache.get(url)!;
+  return stadiumGlbCache.get(resolved)!;
 }
 import {
   getBrushedMetalTexture,

@@ -1,3 +1,5 @@
+import { resolveAssetUrl } from "@/config/assets";
+
 export type AnnouncerClipKey = "launch" | "clash" | "special" | "burst";
 
 const ANNOUNCER_CLIP_URLS: Record<AnnouncerClipKey, string> = {
@@ -83,7 +85,7 @@ class SoundEngine {
       (Object.keys(ANNOUNCER_CLIP_URLS) as AnnouncerClipKey[]).map(async (key) => {
         if (this.announcerBuffers.has(key)) return;
         try {
-          const res = await fetch(ANNOUNCER_CLIP_URLS[key]);
+          const res = await fetch(resolveAssetUrl(ANNOUNCER_CLIP_URLS[key]));
           if (!res.ok) return;
           const arr = await res.arrayBuffer();
           const decoded = await ctx.decodeAudioData(arr);

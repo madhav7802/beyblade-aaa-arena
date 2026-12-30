@@ -65,8 +65,24 @@ import {
 const LazyForgeView = lazy(() => import("@/components/ForgeView"));
 const LazySpiritOracleView = lazy(() => import("@/components/SpiritOracleView"));
 
-export function App() {
-  if (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("beastCheck") === "1") {
+export interface AppProps {
+  /** When true, keeps navigation inside component state without altering host window.location/history. */
+  embedded?: boolean;
+  /** Optional starting route when mounted inside another application. */
+  initialRoute?: AppRoute;
+  /** Optional base URL prefix for `/assets/...` when not using inline assets. */
+  assetBaseUrl?: string;
+}
+
+export function App(props: AppProps = {}) {
+  const isEmbedded = Boolean(
+    props.embedded ||
+      (typeof window !== "undefined" && window.__SPIRIT_BLADE_EMBEDDED__)
+  );
+  if (typeof window !== "undefined" && props.assetBaseUrl) {
+    window.__SPIRIT_BLADE_ASSET_BASE__ = props.assetBaseUrl;
+  }
+  if (!isEmbedded && typeof window !== "undefined" && new URLSearchParams(window.location.search).get("beastCheck") === "1") {
     return <BeastCheckView />;
   }
   const [save, setSave] = useState<CareerSaveData>(() => loadSaveData());
@@ -85,19 +101,21 @@ export function App() {
   const [lastBattleResult, setLastBattleResult] = useState<MatchResultSummary | null>(null);
   const [lastRewards, setLastRewards] = useState<{ coins: number; xp: number }>({ coins: 0, xp: 0 });
   const [route, setRoute] = useState<AppRoute>(() =>
-    typeof window !== "undefined"
+    isEmbedded
+      ? resolveGuardedRoute(props.initialRoute ?? "landing", true, false)
+      : typeof window !== "undefined"
       ? resolveGuardedRoute(pathToRoute(window.location.pathname), true, false)
       : "landing"
   );
   const [wipeKey, setWipeKey] = useState<number>(0);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (isEmbedded || typeof window === "undefined") return;
     const expectedPath = routeToPath(route);
     if (window.location.pathname !== expectedPath) {
       window.history.replaceState({ route }, "", expectedPath);
     }
-  }, [route]);
+  }, [isEmbedded, route]);
 
   const navigate = useCallback(
     (target: AppRoute, overrides?: { topReady?: boolean; arenaReady?: boolean }) => {
@@ -106,7 +124,7 @@ export function App() {
       const resolved = resolveGuardedRoute(target, topOk, arenaOk);
       if (resolved === route) return;
       const nextPath = routeToPath(resolved);
-      if (typeof window !== "undefined" && window.location.pathname !== nextPath) {
+      if (!isEmbedded && typeof window !== "undefined" && window.location.pathname !== nextPath) {
         window.history.pushState({ route: resolved }, "", nextPath);
       }
       setWipeKey((k) => k + 1);
@@ -114,10 +132,11 @@ export function App() {
         setRoute(resolved);
       }, 135);
     },
-    [route, selectedTopReady, selectedArenaReady]
+    [isEmbedded, route, selectedTopReady, selectedArenaReady]
   );
 
   useEffect(() => {
+    if (isEmbedded) return;
     const onPopState = () => {
       const next = resolveGuardedRoute(
         pathToRoute(window.location.pathname),
@@ -129,7 +148,7 @@ export function App() {
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [selectedTopReady, selectedArenaReady]);
+  }, [isEmbedded, selectedTopReady, selectedArenaReady]);
 
   const setScreen = navigate;
 
