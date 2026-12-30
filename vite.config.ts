@@ -1,3 +1,4 @@
+import fs from "fs";
 import path from "path";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
@@ -132,10 +133,42 @@ function spiritOracleApiPlugin(serverEnv: Record<string, string>): Plugin {
   };
 }
 
+function singleFileDownloadPlugin(): Plugin {
+  const ALLOWED = new Map<string, string>([
+    ["/download/spirit-blade-game.html", "text/html; charset=utf-8"],
+    ["/download/spirit-blade-game.mjs", "application/javascript; charset=utf-8"],
+    ["/download/spirit-blade-single.zip", "application/zip"],
+  ]);
+  const singleDir = path.resolve(__dirname, "dist-single");
+
+  return {
+    name: "single-file-download",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const cleanUrl = (req.url || "").split("?")[0];
+        const mime = ALLOWED.get(cleanUrl);
+        if (!mime) return next();
+        const fileName = path.basename(cleanUrl);
+        const filePath = path.join(singleDir, fileName);
+        if (!fs.existsSync(filePath)) {
+          res.statusCode = 404;
+          res.end(`Missing ${fileName}. Run: npm run build:single`);
+          return;
+        }
+        const stat = fs.statSync(filePath);
+        res.setHeader("Content-Type", mime);
+        res.setHeader("Content-Length", String(stat.size));
+        res.setHeader("Content-Disposition", `attachment; filename="${fileName}"`);
+        fs.createReadStream(filePath).pipe(res);
+      });
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   const serverEnv = loadEnv(mode, process.cwd(), "");
   return {
-    plugins: [react(), tailwindcss(), spiritOracleApiPlugin(serverEnv)],
+    plugins: [react(), tailwindcss(), spiritOracleApiPlugin(serverEnv), singleFileDownloadPlugin()],
     resolve: {
       alias: {
         "@": path.resolve(__dirname, "./src"),
