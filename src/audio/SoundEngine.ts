@@ -20,6 +20,7 @@ class SoundEngine {
   private bgmStep = 0;
   private burstNoiseBuffer: AudioBuffer | null = null;
   private lastClashAt = 0;
+  private lastRailGrindAt = 0;
   private announcerBuffers = new Map<AnnouncerClipKey, AudioBuffer>();
   private announcerPreloadPromise: Promise<void> | null = null;
   private activeAnnouncerSource: AudioBufferSourceNode | null = null;
@@ -169,6 +170,30 @@ class SoundEngine {
       tick.start(now + i * 0.035);
       tick.stop(now + i * 0.035 + 0.03);
     }
+  }
+
+  public playRailGrind(): void {
+    if (!this.sfxEnabled) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastRailGrindAt < 180) return;
+    this.lastRailGrindAt = nowMs;
+
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    const base = 440 + Math.random() * 140;
+    osc.frequency.setValueAtTime(base, now);
+    osc.frequency.exponentialRampToValueAtTime(base * 1.9, now + 0.15);
+    gain.gain.setValueAtTime(0.085, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.18);
   }
 
   public playClash(intensity = 0.7): void {

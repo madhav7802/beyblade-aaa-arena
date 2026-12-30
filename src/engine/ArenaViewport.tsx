@@ -6,7 +6,12 @@ import { AfterimagePass } from "three/examples/jsm/postprocessing/AfterimagePass
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
-import { createArenaLightProbe, getCyberEnvironment } from "@/engine/ArenaEnvironment";
+import {
+  createArenaLightProbe,
+  getCyberEnvironment,
+  getEnergyCrackTexture,
+  getEnergyRibbonTexture,
+} from "@/engine/ArenaEnvironment";
 import {
   BladeBuild,
   ComboMoveKind,
@@ -288,8 +293,24 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
   const triggerUnifiedSpecialRef = useRef<() => void>(() => {});
   const [countdownText, setCountdownText] = useState<string>("3");
   const [cameraMode, setCameraMode] = useState<CameraMode>("action");
+  const [cameraLockOn, setCameraLockOn] = useState<boolean>(true);
+  const cameraLockOnRef = useRef<boolean>(true);
+  cameraLockOnRef.current = cameraLockOn;
+  const [cameraShoulder, setCameraShoulder] = useState<0 | 1 | -1>(0);
+  const cameraShoulderRef = useRef<0 | 1 | -1>(0);
+  cameraShoulderRef.current = cameraShoulder;
   const [qualityPreset, setQualityPreset] = useState<QualityPreset>("medium");
   const [reducedFlash, setReducedFlash] = useState<boolean>(false);
+  const [enemyMoveWarn, setEnemyMoveWarn] = useState<{ label: string; colorHex: string } | null>(null);
+  const enemyWarnTimeoutRef = useRef<number | null>(null);
+  const triggerEnemyMoveWarnRef = useRef<(label: string, colorHex: string) => void>(() => {});
+  triggerEnemyMoveWarnRef.current = (label: string, colorHex: string) => {
+    setEnemyMoveWarn({ label, colorHex });
+    if (enemyWarnTimeoutRef.current) window.clearTimeout(enemyWarnTimeoutRef.current);
+    enemyWarnTimeoutRef.current = window.setTimeout(() => {
+      setEnemyMoveWarn(null);
+    }, 900);
+  };
   const [canSkipAwakening, setCanSkipAwakening] = useState<boolean>(false);
   const [showMoveSet, setShowMoveSet] = useState<boolean>(BATTLE_CONFIG.hud.moveListDefaultOpen);
   const [finishBanner, setFinishBanner] = useState<{
@@ -1127,8 +1148,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       return m;
     });
 
-    // Volumetric 3D Tapered Ribbon Energy Trails (Zero-allocation vertex buffer updates + silky feathered edges)
+    // Volumetric 3D Tapered Ribbon Energy Trails (Zero-allocation vertex buffer updates + Apex Spin energy filament core)
     const TRAIL_SEGMENTS = 26;
+    const energyRibbonTex = getEnergyRibbonTexture();
     const createRibbonTrail = (hex: string, initialOpacity = 0.24) => {
       const geo = new THREE.BufferGeometry();
       const positions = new Float32Array(TRAIL_SEGMENTS * 2 * 3);
@@ -1156,6 +1178,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         uniforms: {
           uColor: { value: new THREE.Color(hex) },
           uOpacity: { value: initialOpacity },
+          uRibbonTex: { value: energyRibbonTex },
         },
         transparent: true,
         side: THREE.DoubleSide,
@@ -1171,13 +1194,17 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         fragmentShader: `
           uniform vec3 uColor;
           uniform float uOpacity;
+          uniform sampler2D uRibbonTex;
           varying vec2 vUv;
           void main() {
             float crossFade = smoothstep(0.0, 0.42, vUv.y) * smoothstep(1.0, 0.58, vUv.y);
+            float texFil = texture2D(uRibbonTex, vec2(vUv.y, vUv.x)).a;
             float tailFade = pow(clamp(1.0 - vUv.x, 0.0, 1.0), 1.55);
             float headSoft = smoothstep(0.0, 0.08, vUv.x);
-            float a = crossFade * tailFade * headSoft * uOpacity;
-            gl_FragColor = vec4(uColor, a);
+            float coreWhite = smoothstep(0.38, 0.5, vUv.y) * smoothstep(0.62, 0.5, vUv.y);
+            vec3 finalCol = mix(uColor, vec3(1.0), coreWhite * 0.42 * texFil);
+            float a = crossFade * (0.45 + 0.55 * texFil) * tailFade * headSoft * uOpacity;
+            gl_FragColor = vec4(finalCol, a);
           }
         `,
       });
@@ -1270,6 +1297,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const debrisGeo = new THREE.TetrahedronGeometry(0.095, 0);
     const scorchGeo = new THREE.RingGeometry(0.08, 0.62, 18);
     scorchGeo.rotateX(-Math.PI / 2);
+    const crackGeo = new THREE.PlaneGeometry(3.2, 3.2);
+    crackGeo.rotateX(-Math.PI / 2);
+    const energyCrackTex = getEnergyCrackTexture();
     const ringGeo = new THREE.RingGeometry(0.18, 0.56, 32);
     ringGeo.rotateX(-Math.PI / 2);
     const slashGeo = new THREE.PlaneGeometry(1.8, 0.28);
@@ -1378,6 +1408,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const dustPool: PoolSlot[] = [];
     const debrisPool: PoolSlot[] = [];
     const scorchPool: PoolSlot[] = [];
+    const crackPool: PoolSlot[] = [];
     const wavePool: PoolSlot[] = [];
     const slashPool: PoolSlot[] = [];
     const domePool: PoolSlot[] = [];
@@ -1467,6 +1498,32 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     for (let i = 0; i < 18; i++) dustPool.push(makeSlot(dustGeo, false));
     for (let i = 0; i < 18; i++) debrisPool.push(makeSlot(debrisGeo, false));
     for (let i = 0; i < 16; i++) scorchPool.push(makeSlot(scorchGeo, true, true));
+    for (let i = 0; i < 10; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        map: energyCrackTex,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(crackGeo, mat);
+      mesh.visible = true;
+      mesh.position.set(0, -50, 0);
+      vfxGroup.add(mesh);
+      crackPool.push({
+        mesh,
+        active: false,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        life: 0,
+        maxLife: 2.4,
+        growRate: 0.25,
+        baseOpacity: 0.72,
+      });
+    }
     for (let i = 0; i < 14; i++) wavePool.push(makeSlot(ringGeo, true, true));
     for (let i = 0; i < 8; i++) slashPool.push(makeSlot(slashGeo, true, true));
     for (let i = 0; i < 6; i++) domePool.push(makeSlot(domeGeo, true, true));
@@ -1539,6 +1596,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       ...dustPool,
       ...debrisPool,
       ...scorchPool,
+      ...crackPool,
       ...wavePool,
       ...slashPool,
       ...domePool,
@@ -2305,6 +2363,24 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       }
     };
 
+    const spawnEnergyCrack = (x: number, z: number, colorHex: number, scale = 1.0) => {
+      const ck = allocSlot(crackPool);
+      ck.active = true;
+      ck.mesh.visible = true;
+      const dishY = getDishHeight(x, z, stadium);
+      ck.mesh.position.set(x, dishY + 0.042, z);
+      ck.mesh.rotation.set(0, Math.random() * Math.PI * 2, 0);
+      ck.mesh.scale.setScalar(scale);
+      (ck.mesh.material as THREE.MeshBasicMaterial).color.setHex(colorHex);
+      ck.vx = 0;
+      ck.vy = 0;
+      ck.vz = 0;
+      ck.life = 0;
+      ck.maxLife = 2.4;
+      ck.growRate = 0.12;
+      ck.baseOpacity = 0.72;
+    };
+
     const spawnMeteorExplosion = (x: number, y: number, z: number, colorHexStr: string) => {
       const hex = parseInt(colorHexStr.replace("#", ""), 16) || 0xf97316;
       clashPulse = Math.min(1.0, clashPulse + 0.75);
@@ -2467,6 +2543,16 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         }
 
         if (pausedRef.current) return;
+
+        // Quick chase-camera Lock-On [L] and Shoulder Swap [O] ergonomics
+        if (e.code === "KeyL") {
+          setCameraLockOn((prev) => !prev);
+          return;
+        }
+        if (e.code === "KeyO") {
+          setCameraShoulder((prev) => (prev === 0 ? 1 : prev === 1 ? -1 : 0));
+          return;
+        }
 
         // Modern Easy Controls layout (1 unified action layer)
         if (!ctrl.classicControls) {
@@ -3506,6 +3592,12 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                 }
               }
               if (c.isHeavyHit || c.isStrongClash || c.isDashClash || c.isBurst) {
+                const atkHex = c.attackerColorHex
+                  ? parseInt(c.attackerColorHex.replace("#", ""), 16) || 0x38bdf8
+                  : c.isBurst
+                  ? 0xfacc15
+                  : 0x38bdf8;
+                spawnEnergyCrack(c.x, c.z, atkHex, c.isBurst ? 1.55 : c.isStrongClash ? 1.25 : 1.05);
                 critTagState.text = c.isCounterBurst
                   ? "COUNTER BURST!"
                   : c.isBurst
@@ -3586,6 +3678,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                 const cHex = parseInt(ev.colorHex.replace("#", ""), 16) || 0xfb7185;
                 if (ev.event === "windup") {
                   triggerMoveTag(ev.owner, ev.move.name.toUpperCase(), ev.colorHex);
+                  if (ev.owner === "p2") {
+                    triggerEnemyMoveWarnRef.current(ev.move.name.toUpperCase(), ev.colorHex);
+                  }
                   soundEngine.playJump();
                   // SP banner slides in for 0.6s while play continues; ULT uses its dedicated 1.2s cut scene banner
                   if (ev.move.type !== "ult") {
@@ -3775,6 +3870,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                   fovKickTimer = Math.max(fovKickTimer, ev.move.type === "ult" ? 0.24 : 0.18);
                   if (ev.move.type === "ult") {
                     triggerContactFlash(ev.x, ev.y, ev.z, ev.move.colorHex);
+                    spawnEnergyCrack(ev.x, ev.z, cHex, 1.45);
                   }
                   sharedVfx.emitShockwave(
                     ev.x,
@@ -3943,6 +4039,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                 if (vis) {
                   if (bh.broken) {
                     vis.group.visible = false;
+                    showSlowMoBadge("💥 BREAKTHROUGH!", 850);
                   } else {
                     vis.hpFillMesh.scale.x = Math.max(0.05, bh.remainingHp / 3);
                     vis.bodyMat.color.setHex(bh.remainingHp === 1 ? 0xef4444 : 0xf97316);
@@ -4382,6 +4479,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         moteMat.uniforms["uTime"].value = now * 0.001;
         const isDashing = state.state === "active" && state.activeAction === "dash";
         const isRailDash = isDashing && state.actionVariant !== "forward";
+        if (state.attachedRailIdx !== null && !state.bursted && !state.ringOut) {
+          soundEngine.playRailGrind();
+        }
         const trailMat = trailMesh.material as THREE.ShaderMaterial;
         const tipTrailMat = tipTrailMesh.material as THREE.ShaderMaterial;
         trailMat.uniforms["uColor"].value.copy(isRailDash ? railBlueTrailColor : isP1 ? p1BaseTrailColor : p2BaseTrailColor);
@@ -4700,6 +4800,19 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           sc.baseOpacity * (1 - sc.life / sc.maxLife)
         );
       }
+      for (let i = 0; i < crackPool.length; i++) {
+        const ck = crackPool[i];
+        if (!ck.active) continue;
+        ck.life += rawDt;
+        if (ck.life >= ck.maxLife) {
+          ck.active = false;
+          ck.mesh.visible = false;
+          continue;
+        }
+        const t = ck.life / ck.maxLife;
+        ck.mesh.scale.setScalar(ck.mesh.scale.x + ck.growRate * rawDt);
+        (ck.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, ck.baseOpacity * (1 - t));
+      }
       // Sync cannon-es 3D rigid-body shatter fragments & burst parts
       const physDebris = sim.physicsWorld.debris;
       for (let i = 0; i < physDebrisMeshes.length; i++) {
@@ -4890,8 +5003,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           const p1Spd = Math.hypot(sim.p1.vx, sim.p1.vz);
           const velDirX = p1Spd > 0.6 ? sim.p1.vx / p1Spd : foeDirX;
           const velDirZ = p1Spd > 0.6 ? sim.p1.vz / p1Spd : foeDirZ;
-          // Prioritize keeping rival in forward cone while banking cleanly with player dash velocity
-          const velWeight = 0.22 + easedDash * 0.26;
+          // Prioritize keeping rival in forward cone while Lock-On is active; otherwise follow player's velocity direction
+          const velWeight = cameraLockOnRef.current ? 0.22 + easedDash * 0.26 : 0.92;
           let goalDirX = foeDirX * (1 - velWeight) + velDirX * velWeight;
           let goalDirZ = foeDirZ * (1 - velWeight) + velDirZ * velWeight;
           const gLen = Math.hypot(goalDirX, goalDirZ) || 1;
@@ -4916,16 +5029,19 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           chaseDirX /= cLen;
           chaseDirZ /= cLen;
 
-          // Main Chase Camera: low, behind, and above player's top
+          // Main Chase Camera: low, behind, and above player's top (with optional Over-the-Shoulder offset [O])
           const topWidthW = BLADE_COLLISION_RADIUS * 2;
+          const shoulderOffsetM = cameraShoulderRef.current * (0.95 * topWidthW);
+          const camRightX = -chaseDirZ;
+          const camRightZ = chaseDirX;
           const baseChaseDist = (isLowMode ? 4.2 : 4.7) * topWidthW * zoomMult;
           const p1DishY = getDishHeight(sim.p1.x, sim.p1.z, stadium);
           const chaseUpHeight = (isLowMode ? 1.60 : 1.85) * topWidthW;
 
           camPosTarget.set(
-            sim.p1.x - chaseDirX * baseChaseDist,
+            sim.p1.x - chaseDirX * baseChaseDist + camRightX * shoulderOffsetM,
             Math.max(sim.p1.y + chaseUpHeight, p1DishY + chaseUpHeight),
-            sim.p1.z - chaseDirZ * baseChaseDist
+            sim.p1.z - chaseDirZ * baseChaseDist + camRightZ * shoulderOffsetM
           );
           // When trailing near the outer perimeter, glide along the interior rail wall so the stadium rim never clips in front of the player's blade
           const innerChaseR = stadium.dishRadius - 0.42;
@@ -4949,9 +5065,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             }
           }
           lookTarget.set(
-            sim.p1.x * 0.45 + sim.p2.x * 0.55,
+            (cameraLockOnRef.current ? sim.p1.x * 0.45 + sim.p2.x * 0.55 : sim.p1.x + chaseDirX * 3.5) + camRightX * shoulderOffsetM * 0.35,
             Math.max(0.42, sim.p1.y * 0.45 + midY * 0.55 + 0.35),
-            sim.p1.z * 0.45 + sim.p2.z * 0.55
+            (cameraLockOnRef.current ? sim.p1.z * 0.45 + sim.p2.z * 0.55 : sim.p1.z + chaseDirZ * 3.5) + camRightZ * shoulderOffsetM * 0.35
           );
           desiredTilt = easedDash * 0.028 * Math.sign(chaseDirX * velDirZ - chaseDirZ * velDirX);
           targetFov = (isLowMode ? 62 : 60) + easedDash * 4.0 + (peakVel > 12.0 || clashPulse > 0.25 ? 2.0 : 0);
@@ -5696,6 +5812,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       inkGeo.dispose();
       debrisGeo.dispose();
       scorchGeo.dispose();
+      crackGeo.dispose();
       ringGeo.dispose();
       slashGeo.dispose();
       domeGeo.dispose();
@@ -5907,6 +6024,19 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         </div>
       )}
 
+      {/* Top-Right Enemy Move Windup Warning Pill */}
+      {enemyMoveWarn && (
+        <div
+          className="pointer-events-none absolute top-[164px] right-3 z-30 px-3 py-1 rounded-md bg-rose-950/92 border border-rose-400/80 shadow-[0_0_20px_rgba(244,63,94,0.45)] flex items-center gap-1.5"
+          style={{ borderColor: enemyMoveWarn.colorHex }}
+        >
+          <span className="w-2 h-2 rounded-full bg-rose-400 animate-ping" />
+          <span className="text-[10px] font-display font-black uppercase tracking-widest text-rose-100">
+            ⚠ RIVAL: {enemyMoveWarn.label}
+          </span>
+        </div>
+      )}
+
       {/* Slow-Motion Cinematic Indicator Badge (Ref-driven) */}
       <div
         ref={slowMoOverlayRef}
@@ -6029,6 +6159,36 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                 {cam === "worm" ? "Low-Cam" : cam}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={(e) => {
+                (e.currentTarget as HTMLButtonElement).blur();
+                setCameraLockOn((prev) => !prev);
+              }}
+              title="Toggle Rival Camera Lock-On [L]"
+              className={`ml-0.5 px-1.5 py-0.5 rounded text-[9px] font-display font-bold uppercase transition cursor-pointer ${
+                cameraLockOn
+                  ? "bg-sky-500/25 text-sky-200 border border-sky-400/60"
+                  : "text-slate-400 hover:text-white"
+              }`}
+            >
+              {cameraLockOn ? "Lock [L]" : "Free [L]"}
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                (e.currentTarget as HTMLButtonElement).blur();
+                setCameraShoulder((prev) => (prev === 0 ? 1 : prev === 1 ? -1 : 0));
+              }}
+              title="Swap Camera Shoulder Side Center/Right/Left [O]"
+              className={`ml-0.5 px-1.5 py-0.5 rounded text-[9px] font-display font-bold uppercase transition cursor-pointer ${
+                cameraShoulder !== 0
+                  ? "bg-fuchsia-500/25 text-fuchsia-200 border border-fuchsia-400/60"
+                  : "text-slate-400 hover:text-white"
+              }`}
+            >
+              {cameraShoulder === 1 ? "Side:R [O]" : cameraShoulder === -1 ? "Side:L [O]" : "Side:C [O]"}
+            </button>
             <div className="flex items-center gap-0.5 ml-0.5 pl-1 border-l border-slate-800">
               {(["low", "medium", "high"] as QualityPreset[]).map((q) => (
                 <button

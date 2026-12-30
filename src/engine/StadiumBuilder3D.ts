@@ -44,6 +44,7 @@ import {
   getSteelNormalMap,
   getVolumetricBeamTexture,
   getWetFloorRoughnessTexture,
+  getWireCubeTexture,
 } from "@/engine/ArenaEnvironment";
 
 export interface BuiltMapBlock {
@@ -451,6 +452,31 @@ export function buildStadiumMesh(stadium: StadiumConfig): BuiltStadium {
   const rivetInstanced = new THREE.InstancedMesh(rivetGeo, wallTopCapMat, segmentCount);
   const segLen = (Math.PI * 2 * stadium.dishRadius) / segmentCount + 0.06;
 
+  // Flat Glowing Magenta Outer Edge Rail along non-pocket barriers (Apex Spin contrast trim, 2 instanced draw calls)
+  const magentaCoreMat = new THREE.MeshStandardMaterial({
+    color: 0xe879f9,
+    emissive: 0xd946ef,
+    emissiveIntensity: 0.72,
+    roughness: 0.25,
+    metalness: 0.25,
+  });
+  animatedLeds.push(magentaCoreMat);
+  const magentaHaloMat = new THREE.MeshBasicMaterial({
+    color: 0xf0abfc,
+    transparent: true,
+    opacity: 0.24,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const showMagentaRim = stadium.arenaShape !== "steel_cage";
+  const magentaCoreInst = showMagentaRim
+    ? new THREE.InstancedMesh(new THREE.BoxGeometry(0.09, 0.04, segLen * 0.98), magentaCoreMat, segmentCount)
+    : null;
+  const magentaHaloInst = showMagentaRim
+    ? new THREE.InstancedMesh(new THREE.BoxGeometry(0.18, 0.075, segLen * 0.98), magentaHaloMat, segmentCount)
+    : null;
+  const magDummy = new THREE.Object3D();
+
   for (let i = 0; i < segmentCount; i++) {
     const a = (i / segmentCount) * Math.PI * 2;
     const x = Math.cos(a) * stadium.dishRadius;
@@ -465,6 +491,18 @@ export function buildStadiumMesh(stadium: StadiumConfig): BuiltStadium {
     dummy.rotation.set(0, -a, 0);
     dummy.updateMatrix();
     rivetInstanced.setMatrixAt(i, dummy.matrix);
+
+    if (magentaCoreInst && magentaHaloInst) {
+      magDummy.position.set(
+        Math.cos(a) * (stadium.dishRadius - 0.22),
+        pocket ? wallBaseY - 20 : wallBaseY + 0.085,
+        Math.sin(a) * (stadium.dishRadius - 0.22)
+      );
+      magDummy.rotation.set(0, -a, 0);
+      magDummy.updateMatrix();
+      magentaCoreInst.setMatrixAt(i, magDummy.matrix);
+      magentaHaloInst.setMatrixAt(i, magDummy.matrix);
+    }
 
     if (pocket) {
       const marker = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.10, segLen), pocketWarningMat);
@@ -509,6 +547,8 @@ export function buildStadiumMesh(stadium: StadiumConfig): BuiltStadium {
     }
   }
   group.add(rivetInstanced);
+  if (magentaCoreInst) group.add(magentaCoreInst);
+  if (magentaHaloInst) group.add(magentaHaloInst);
 
   // 8 Heavy Industrial Hydraulic Clamp Brackets around outer bolted rim (Blender GLB upgrade + instant primitive fallback)
   const clampPistonMat = new THREE.MeshStandardMaterial({
@@ -576,8 +616,9 @@ export function buildStadiumMesh(stadium: StadiumConfig): BuiltStadium {
       group.add(capRing);
     });
 
-    // Mapped destructible 3-HP crate blocks
+    // Mapped destructible 3-HP Energy Cube crate blocks (wireframe lattice + warm amber/crimson HP feedback)
     const blockH = 0.76;
+    const wireCubeTex = getWireCubeTexture();
     const frameMat = new THREE.MeshStandardMaterial({
       color: 0x1e293b,
       metalness: 0.55,
@@ -591,10 +632,13 @@ export function buildStadiumMesh(stadium: StadiumConfig): BuiltStadium {
 
       const bodyMat = new THREE.MeshStandardMaterial({
         color: 0xf59e0b,
+        map: wireCubeTex,
+        transparent: true,
+        opacity: 0.90,
         emissive: 0xd97706,
-        emissiveIntensity: 0.24,
+        emissiveIntensity: 0.34,
         metalness: 0.25,
-        roughness: 0.42,
+        roughness: 0.26,
       });
       const bodyMesh = new THREE.Mesh(
         new THREE.BoxGeometry(blk.sideLength * 0.94, blockH, blk.sideLength * 0.94),

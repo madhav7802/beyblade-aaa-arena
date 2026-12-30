@@ -9,10 +9,12 @@ import {
   getBrushedMetalTexture,
   getEnergyLayerGrainTexture,
   getGroundRuneTexture,
+  getKnurlBumpTexture,
   getKnurledSteelTexture,
   getRadialRoughnessTexture,
   getRubberGripTexture,
   getSteelNormalMap,
+  getXrayReticleTexture,
 } from "@/engine/ArenaEnvironment";
 import { BeastSpiritRig, createBeastSpiritRig, getBladeVfxTheme } from "@/engine/BeastSpiritVFX";
 import { BATTLE_CONFIG } from "@/engine/battleConfig";
@@ -738,6 +740,8 @@ export function createBlade3DRig(
     metalness: 0.84,
     roughness: 0.26,
     roughnessMap: radialRoughTex,
+    bumpMap: getKnurlBumpTexture(),
+    bumpScale: 0.008,
     envMapIntensity: 0.88,
   });
 
@@ -2018,6 +2022,21 @@ export function createBlade3DRig(
     haloPlane.rotation.x = -Math.PI / 2;
     haloPlane.position.y = 0.022;
     ownerHalo.add(haloPlane);
+
+    const reticleMat = new THREE.MeshBasicMaterial({
+      color: haloColor,
+      map: getXrayReticleTexture(),
+      transparent: true,
+      opacity: 0.26,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const reticlePlane = new THREE.Mesh(new THREE.PlaneGeometry(2.58, 2.58), reticleMat);
+    reticlePlane.rotation.x = -Math.PI / 2;
+    reticlePlane.position.y = 0.026;
+    ownerHalo.add(reticlePlane);
+
     root.add(ownerHalo);
   }
 

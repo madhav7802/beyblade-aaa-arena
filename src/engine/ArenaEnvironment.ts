@@ -631,3 +631,247 @@ export function getRubberGripTexture(colorCss: string): THREE.CanvasTexture {
   rubberGripTexCache.set(colorCss, tex);
   return tex;
 }
+
+let cachedWireCubeTex: THREE.CanvasTexture | null = null;
+/**
+ * Translucent glowing cyan/blue wireframe lattice texture for destructible Energy Cube blocks.
+ */
+export function getWireCubeTexture(): THREE.CanvasTexture {
+  if (cachedWireCubeTex) return cachedWireCubeTex;
+
+  const size = 256;
+  const c = document.createElement("canvas");
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext("2d")!;
+
+  ctx.fillStyle = "rgba(12, 30, 58, 0.36)";
+  ctx.fillRect(0, 0, size, size);
+
+  ctx.strokeStyle = "rgba(56, 189, 248, 0.44)";
+  ctx.lineWidth = 2;
+  const step = 32;
+  for (let i = 0; i <= size; i += step) {
+    ctx.beginPath();
+    ctx.moveTo(i, 0);
+    ctx.lineTo(i, size);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(0, i);
+    ctx.lineTo(size, i);
+    ctx.stroke();
+  }
+
+  ctx.strokeStyle = "#7dd3fc";
+  ctx.lineWidth = 10;
+  ctx.strokeRect(5, 5, size - 10, size - 10);
+
+  ctx.fillStyle = "rgba(125, 211, 252, 0.65)";
+  const corners = [12, size - 12];
+  for (const cx of corners) {
+    for (const cy of corners) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  cachedWireCubeTex = tex;
+  return tex;
+}
+
+let cachedEnergyCrackTex: THREE.CanvasTexture | null = null;
+/**
+ * Branching fractal energy crack scar texture for heavy clash, ULT, and Burst impacts.
+ */
+export function getEnergyCrackTexture(): THREE.CanvasTexture {
+  if (cachedEnergyCrackTex) return cachedEnergyCrackTex;
+
+  const size = 512;
+  const c = document.createElement("canvas");
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext("2d")!;
+  ctx.clearRect(0, 0, size, size);
+
+  const cx = size / 2;
+  const cy = size / 2;
+
+  const core = ctx.createRadialGradient(cx, cy, 0, cx, cy, 110);
+  core.addColorStop(0, "rgba(255, 255, 255, 0.96)");
+  core.addColorStop(0.28, "rgba(255, 255, 255, 0.55)");
+  core.addColorStop(0.7, "rgba(255, 255, 255, 0.14)");
+  core.addColorStop(1, "rgba(255, 255, 255, 0)");
+  ctx.fillStyle = core;
+  ctx.fillRect(0, 0, size, size);
+
+  // Deterministic pseudo-random branching cracks so scars look crisp every session
+  let seed = 4219;
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  ctx.lineCap = "round";
+  const branches = 9;
+  for (let b = 0; b < branches; b++) {
+    let ang = (b / branches) * Math.PI * 2 + nextRand() * 0.45;
+    let x = cx;
+    let y = cy;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    const segs = 7;
+    for (let s = 0; s < segs; s++) {
+      const len = 26 + nextRand() * 24;
+      ang += (nextRand() - 0.5) * 0.72;
+      x += Math.cos(ang) * len;
+      y += Math.sin(ang) * len;
+      ctx.lineTo(x, y);
+      if (s === 2 || s === 4) {
+        const bAng = ang + (nextRand() > 0.5 ? 0.68 : -0.68);
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + Math.cos(bAng) * 44, y + Math.sin(bAng) * 44);
+        ctx.strokeStyle = "rgba(255,255,255,0.62)";
+        ctx.lineWidth = 2.6;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 5;
+    ctx.shadowBlur = 12;
+    ctx.shadowColor = "#ffffff";
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.anisotropy = 4;
+  cachedEnergyCrackTex = tex;
+  return tex;
+}
+
+let cachedEnergyRibbonTex: THREE.CanvasTexture | null = null;
+/**
+ * Smooth white-core tapered filament ribbon texture for blade trails & rail grinds.
+ */
+export function getEnergyRibbonTexture(): THREE.CanvasTexture {
+  if (cachedEnergyRibbonTex) return cachedEnergyRibbonTex;
+
+  const w = 128;
+  const h = 256;
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext("2d")!;
+
+  const grad = ctx.createLinearGradient(0, 0, w, 0);
+  grad.addColorStop(0.0, "rgba(255,255,255,0.0)");
+  grad.addColorStop(0.18, "rgba(255,255,255,0.42)");
+  grad.addColorStop(0.45, "rgba(255,255,255,0.96)");
+  grad.addColorStop(0.55, "rgba(255,255,255,0.96)");
+  grad.addColorStop(0.82, "rgba(255,255,255,0.42)");
+  grad.addColorStop(1.0, "rgba(255,255,255,0.0)");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.globalCompositeOperation = "destination-in";
+  const fadeY = ctx.createLinearGradient(0, 0, 0, h);
+  fadeY.addColorStop(0.0, "rgba(255,255,255,0)");
+  fadeY.addColorStop(0.15, "rgba(255,255,255,1)");
+  fadeY.addColorStop(0.82, "rgba(255,255,255,0.72)");
+  fadeY.addColorStop(1.0, "rgba(255,255,255,0)");
+  ctx.fillStyle = fadeY;
+  ctx.fillRect(0, 0, w, h);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.anisotropy = 4;
+  cachedEnergyRibbonTex = tex;
+  return tex;
+}
+
+let cachedXrayReticleTex: THREE.CanvasTexture | null = null;
+/**
+ * 36-tick calibrated holographic tactical reticle ring for spinning top ground telemetry.
+ */
+export function getXrayReticleTexture(): THREE.CanvasTexture {
+  if (cachedXrayReticleTex) return cachedXrayReticleTex;
+
+  const size = 512;
+  const c = document.createElement("canvas");
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext("2d")!;
+  const cx = size / 2;
+  const cy = size / 2;
+
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 224, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.lineWidth = 2;
+  for (let i = 0; i < 36; i++) {
+    const ang = (i / 36) * Math.PI * 2;
+    const inner = i % 3 === 0 ? 196 : 208;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(ang) * inner, cy + Math.sin(ang) * inner);
+    ctx.lineTo(cx + Math.cos(ang) * 222, cy + Math.sin(ang) * 222);
+    ctx.stroke();
+  }
+
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.50)";
+  ctx.lineWidth = 6;
+  ctx.setLineDash([42, 24]);
+  ctx.beginPath();
+  ctx.arc(cx, cy, 174, 0, Math.PI * 2);
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.anisotropy = 4;
+  cachedXrayReticleTex = tex;
+  return tex;
+}
+
+let cachedKnurlBumpTex: THREE.CanvasTexture | null = null;
+/**
+ * Micro-diamond cross-hatch bump map for forged weight disc rims and chassis grips.
+ */
+export function getKnurlBumpTexture(): THREE.CanvasTexture {
+  if (cachedKnurlBumpTex) return cachedKnurlBumpTex;
+
+  const size = 256;
+  const c = document.createElement("canvas");
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext("2d")!;
+  ctx.fillStyle = "#808080";
+  ctx.fillRect(0, 0, size, size);
+
+  ctx.strokeStyle = "#cccccc";
+  ctx.lineWidth = 2;
+  const step = 16;
+  for (let x = -size; x < size * 2; x += step) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x + size, size);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x, size);
+    ctx.lineTo(x + size, 0);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(8, 2);
+  cachedKnurlBumpTex = tex;
+  return tex;
+}
