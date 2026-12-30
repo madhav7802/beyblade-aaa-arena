@@ -181,6 +181,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
   const reducedFlashRef = useRef<boolean>(false);
   const hasViewedAwakeningRef = useRef<boolean>(false);
   const skipAwakeningRef = useRef<(() => void) | null>(null);
+  const toWorldMoveRef = useRef<((nx: number, ny: number) => [number, number]) | null>(null);
   const applyQualityRef = useRef<((preset: QualityPreset) => void) | null>(null);
   const orbitYawRef = useRef<number>(0.18);
   const orbitPitchRef = useRef<number>(0.42);
@@ -686,6 +687,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       pendingActionsRef.current.p1ComboMove = "target_lock_finisher";
     } else if (sim.p1.counterLockWindowTimer > 0 || sim.p1.freeCounterTimer > 0) {
       pendingActionsRef.current.p1ComboMove = "counter_lock_intercept";
+    } else if (sim.p1.y > getDishHeight(sim.p1.x, sim.p1.z, sim.stadium) + 0.35) {
+      pendingActionsRef.current.p1ComboMove = "meteor_strike";
     } else {
       pendingActionsRef.current.p1Action = "dash";
     }
@@ -2416,9 +2419,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           } else if (sim && sim.p1.targetLockWindowTimer > 0) {
             pendingActionsRef.current.p1ComboMove = "target_lock_finisher";
           } else {
-            pendingActionsRef.current.p1Action = "dash";
+            triggerManualDodge();
           }
-        } else if (e.code === "KeyZ" || (allowWasd && e.code === "KeyF")) {
+        } else if (e.code === "KeyZ" || (ctrl.classicControls && allowWasd && e.code === "KeyF")) {
           // Z -> Primary Strike Dash, Gold Target-Lock Finisher, Meteor Slam in air, or Zig-Zag/Signature via arrow rhythm
           zConsumedAsCombo = false;
           const upHeld = keys.has("ArrowUp") || (allowWasd && keys.has("KeyW"));
@@ -2445,7 +2448,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         } else if (e.code === "KeyC" || e.code === "ShiftLeft" || e.code === "ShiftRight") {
           pendingActionsRef.current.p1Action = "guard";
           pendingActionsRef.current.p1BackHeld = keys.has("ArrowDown") || (allowWasd && keys.has("KeyS"));
-        } else if (e.code === "Space") {
+        } else if (e.code === "Space" || e.code === "KeyJ") {
           lastSpaceJumpMs = nowMs;
           pendingActionsRef.current.p1Jump = true;
         } else if (e.code === "Digit1" || e.code === "KeyV") {
@@ -2699,6 +2702,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       const rightZ = fwdX;
       return [(rightX * nx - fwdX * ny) * scale, (rightZ * nx - fwdZ * ny) * scale];
     };
+    toWorldMoveRef.current = toCameraWorldMove;
 
     const animate = (now: number) => {
       animId = requestAnimationFrame(animate);
@@ -6066,7 +6070,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                 ? `${p2Mode === "local_p2" ? "ARROWS Move" : "ARROWS / WASD Move"} · X+Move 360° Dodge (10 SP) · Z Dash (25 SP) · C Guard (+Back Feint) · SPACE Jump (+Z Meteor) · 1/2/3/Q Arts · E+Move Pattern${p2Mode === "local_p2" ? " | P2: WASD Move · Y+WASD Dodge · G Dash · F Guard/Feint · T Jump · U Counter/Lock · R Ult" : ""}`
                 : inputMode === "touch"
                 ? `Steer: ${controlSettings.leftHanded ? "Right" : "Left"} Half · Tap LAUNCH (becomes DASH / STRIKE) · SPIN flips CW/CCW`
-                : `${p2Mode === "local_p2" ? "ARROWS" : "ARROWS / WASD"} Steer · ${formatKeyCodeLabel(controlSettings.bindings.dash)} Launch/Dash/Strike · ${formatKeyCodeLabel(controlSettings.bindings.special)} SP · ${formatKeyCodeLabel(controlSettings.bindings.ult)} ULT · ${formatKeyCodeLabel(controlSettings.bindings.flipSpin)} Flip Spin · ${formatKeyCodeLabel(controlSettings.bindings.pause)} Pause`}
+                : `${p2Mode === "local_p2" ? "ARROWS" : "ARROWS / WASD"} Steer · ${formatKeyCodeLabel(controlSettings.bindings.dash)} Launch/Dash/Strike · ${formatKeyCodeLabel(controlSettings.bindings.special)} SP · ${formatKeyCodeLabel(controlSettings.bindings.ult)} ULT · X Dodge · C Guard (+↓ Feint) · J Jump · ${formatKeyCodeLabel(controlSettings.bindings.flipSpin)} Flip Spin · ${formatKeyCodeLabel(controlSettings.bindings.pause)} Pause`}
             </span>
           </div>
 
@@ -6208,12 +6212,87 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                   {mir ? "Touch Right · Steer" : "Touch Left · Steer"}
                 </div>
 
-                {/* Ergonomic Thumb Arc: Bottom-Corner DASH (~72px) + SP Left + ULT Above (>=56px, >=12px apart) */}
+                {/* Ergonomic Thumb Arc: Bottom-Corner DASH (~72px) + SP Left + ULT Above + Integrated GUARD / JUMP / DODGE */}
                 <div
                   onPointerDown={(e) => e.stopPropagation()}
-                  style={{ ...arcSideStyle, width: dashPx + arcPx + gapPx, height: dashPx + arcPx + gapPx }}
+                  style={{ ...arcSideStyle, width: dashPx + arcPx * 2 + gapPx * 2, height: dashPx + arcPx + gapPx }}
                   className="pointer-events-auto absolute z-30"
                 >
+                  {/* Integrated Old Tactical Trio (48px targets: DODGE, GUARD[+Back=Feint], JUMP) cleanly outside primary thumb arc */}
+                  {(() => {
+                    const auxPx = Math.max(48, Math.round(48 * sc));
+                    const auxGap = Math.max(10, Math.round(12 * sc));
+                    return (
+                      <>
+                        <button
+                          type="button"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            inputLayerRef.current?.setMode("touch");
+                            const jv = inputLayerRef.current?.joyVector;
+                            if (jv && Math.hypot(jv.x, jv.y) > 0.25 && toWorldMoveRef.current) {
+                              const [wx, wz] = toWorldMoveRef.current(jv.x, jv.y);
+                              const wLen = Math.hypot(wx, wz) || 1;
+                              pendingActionsRef.current.p1DodgeDir = { x: wx / wLen, z: wz / wLen };
+                            } else {
+                              triggerManualDodge();
+                            }
+                          }}
+                          style={{
+                            ...(mir ? { left: dashPx + arcPx + gapPx + auxGap } : { right: dashPx + arcPx + gapPx + auxGap }),
+                            bottom: auxPx + auxGap + Math.round(4 * sc),
+                            width: auxPx,
+                            height: auxPx,
+                          }}
+                          className="absolute rounded-full bg-slate-950/90 active:bg-cyan-500/40 border border-cyan-400/65 text-cyan-200 font-display font-black text-[10px] uppercase shadow-lg flex items-center justify-center touch-none"
+                        >
+                          DODGE
+                        </button>
+                        <button
+                          type="button"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            inputLayerRef.current?.setMode("touch");
+                            if (inputLayerRef.current) inputLayerRef.current.touchGuardHeld = true;
+                            const isBack = (inputLayerRef.current?.joyVector.y ?? 0) > 0.35;
+                            triggerManualGuard("p1", isBack);
+                          }}
+                          onPointerUp={() => {
+                            if (inputLayerRef.current) inputLayerRef.current.touchGuardHeld = false;
+                          }}
+                          onPointerCancel={() => {
+                            if (inputLayerRef.current) inputLayerRef.current.touchGuardHeld = false;
+                          }}
+                          style={{
+                            ...(mir ? { left: dashPx + gapPx + Math.round(6 * sc) } : { right: dashPx + gapPx + Math.round(6 * sc) }),
+                            bottom: arcPx + gapPx + Math.round(8 * sc),
+                            width: auxPx,
+                            height: auxPx,
+                          }}
+                          className="absolute rounded-full bg-slate-950/90 active:bg-emerald-500/40 border border-emerald-400/65 text-emerald-200 font-display font-black text-[10px] uppercase shadow-lg flex items-center justify-center touch-none"
+                        >
+                          GUARD
+                        </button>
+                        <button
+                          type="button"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            inputLayerRef.current?.setMode("touch");
+                            triggerManualJump("p1");
+                          }}
+                          style={{
+                            ...(mir ? { left: dashPx + arcPx + gapPx + auxGap } : { right: dashPx + arcPx + gapPx + auxGap }),
+                            bottom: Math.round(4 * sc),
+                            width: auxPx,
+                            height: auxPx,
+                          }}
+                          className="absolute rounded-full bg-slate-950/90 active:bg-sky-500/40 border border-sky-400/65 text-sky-200 font-display font-black text-[10px] uppercase shadow-lg flex items-center justify-center touch-none"
+                        >
+                          JUMP
+                        </button>
+                      </>
+                    );
+                  })()}
                   {/* SP Button (left of DASH, mirrored right if left-handed) */}
                   <button
                     ref={touchSpBtnRef}
@@ -6436,8 +6515,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             </div>
           ) : !controlSettings.classicControls ? (
             <div className="pointer-events-none absolute bottom-4 left-4 right-4 flex items-end justify-between gap-2">
-              {/* Clean Modern Desktop Strip (Key shown on every button, removes unused clutter) */}
-              <div className="pointer-events-auto flex items-center gap-2">
+              {/* Unified Desktop Strip: Primary Modern Actions + Integrated Old Controls (Dodge, Guard, Feint, Jump, Spin, Arts) */}
+              <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
                 <button
                   ref={modernDashBtnRef}
                   type="button"
@@ -6446,7 +6525,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                     (e.currentTarget as HTMLButtonElement).blur();
                     triggerConfirm();
                   }}
-                  className="px-4 py-2.5 rounded-xl bg-slate-950/92 border border-slate-700 text-slate-300 font-display font-black text-xs tracking-wider uppercase flex items-center gap-1.5 transition cursor-pointer data-[ready=true]:border-cyan-400/75 data-[ready=true]:text-cyan-100 data-[ready=true]:hover:bg-cyan-500/20 data-[ready=strike]:bg-amber-400 data-[ready=strike]:border-white data-[ready=strike]:text-slate-950"
+                  className="px-3.5 py-2.5 rounded-xl bg-slate-950/92 border border-slate-700 text-slate-300 font-display font-black text-xs tracking-wider uppercase flex items-center gap-1.5 transition cursor-pointer data-[ready=true]:border-cyan-400/75 data-[ready=true]:text-cyan-100 data-[ready=true]:hover:bg-cyan-500/20 data-[ready=strike]:bg-amber-400 data-[ready=strike]:border-white data-[ready=strike]:text-slate-950"
                 >
                   <Zap className="w-3.5 h-3.5 text-cyan-400" />
                   <span ref={modernDashLabelRef}>DASH</span>
@@ -6462,7 +6541,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                     (e.currentTarget as HTMLButtonElement).blur();
                     triggerUnifiedSpecial();
                   }}
-                  className="relative overflow-hidden px-4 py-2.5 rounded-xl bg-slate-950/92 border border-slate-700 text-slate-300 font-display font-black text-xs tracking-wider uppercase flex items-center gap-1.5 transition cursor-pointer data-[ready=true]:border-indigo-400/80 data-[ready=true]:text-indigo-100 data-[ready=true]:hover:bg-indigo-500/20 data-[ready=sweet]:border-amber-300 data-[ready=sweet]:text-amber-200"
+                  className="relative overflow-hidden px-3.5 py-2.5 rounded-xl bg-slate-950/92 border border-slate-700 text-slate-300 font-display font-black text-xs tracking-wider uppercase flex items-center gap-1.5 transition cursor-pointer data-[ready=true]:border-indigo-400/80 data-[ready=true]:text-indigo-100 data-[ready=true]:hover:bg-indigo-500/20 data-[ready=sweet]:border-amber-300 data-[ready=sweet]:text-amber-200"
                 >
                   <div
                     ref={modernSpFillRef}
@@ -6484,7 +6563,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                     (e.currentTarget as HTMLButtonElement).blur();
                     triggerManualSpecial("p1");
                   }}
-                  className="relative overflow-hidden px-4 py-2.5 rounded-xl bg-slate-950/92 border border-slate-700 text-slate-400 font-display font-black text-xs tracking-wider uppercase flex items-center gap-1.5 transition cursor-not-allowed data-[ready=true]:animate-pulse data-[ready=true]:bg-gradient-to-r data-[ready=true]:from-amber-400 data-[ready=true]:to-orange-500 data-[ready=true]:text-slate-950 data-[ready=true]:border-amber-200 data-[ready=true]:shadow-[0_0_24px_rgba(251,191,36,0.75)] data-[ready=true]:cursor-pointer"
+                  className="relative overflow-hidden px-3.5 py-2.5 rounded-xl bg-slate-950/92 border border-slate-700 text-slate-400 font-display font-black text-xs tracking-wider uppercase flex items-center gap-1.5 transition cursor-not-allowed data-[ready=true]:animate-pulse data-[ready=true]:bg-gradient-to-r data-[ready=true]:from-amber-400 data-[ready=true]:to-orange-500 data-[ready=true]:text-slate-950 data-[ready=true]:border-amber-200 data-[ready=true]:shadow-[0_0_24px_rgba(251,191,36,0.75)] data-[ready=true]:cursor-pointer"
                 >
                   <div
                     ref={modernUltFillRef}
@@ -6497,27 +6576,139 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                     {formatKeyCodeLabel(controlSettings.bindings.ult)}
                   </span>
                 </button>
-              </div>
-
-              <div className="pointer-events-auto flex items-center gap-2">
                 <button
                   type="button"
                   onClick={(e) => {
                     (e.currentTarget as HTMLButtonElement).blur();
-                    togglePauseMatch();
+                    triggerManualDodge();
                   }}
-                  className="px-3 py-2 rounded-xl bg-slate-950/90 hover:bg-amber-500/20 border border-amber-400/45 text-amber-200 font-display font-bold text-xs uppercase flex items-center gap-1 cursor-pointer"
+                  title="360° Evade Dodge (X or double-tap Arrow)"
+                  className="px-2.5 py-2 rounded-xl bg-slate-950/90 hover:bg-cyan-500/20 border border-cyan-400/45 text-cyan-200 font-display font-bold text-[11px] uppercase cursor-pointer"
                 >
-                  <Pause className="w-3.5 h-3.5" /> Pause [{formatKeyCodeLabel(controlSettings.bindings.pause)}]
+                  DODGE [X]
                 </button>
-                {onExitArena && (
-                  <button
-                    onClick={onExitArena}
-                    className="px-3 py-2 rounded-xl bg-slate-950/85 hover:bg-slate-800 border border-slate-700 text-xs text-slate-300 cursor-pointer"
-                  >
-                    End Match
-                  </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    (e.currentTarget as HTMLButtonElement).blur();
+                    triggerManualGuard("p1", false);
+                  }}
+                  title="Guard Stance — Blocks Dash (C or Shift)"
+                  className="px-2.5 py-2 rounded-xl bg-slate-950/90 hover:bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 font-display font-bold text-[11px] uppercase cursor-pointer"
+                >
+                  GUARD [C]
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    (e.currentTarget as HTMLButtonElement).blur();
+                    triggerManualGuard("p1", true);
+                  }}
+                  title="Feint Back-Step — Breaks Guard (C + Down/S)"
+                  className="px-2.5 py-2 rounded-xl bg-slate-950/90 hover:bg-violet-500/20 border border-violet-400/45 text-violet-200 font-display font-bold text-[11px] uppercase cursor-pointer"
+                >
+                  FEINT [C+↓]
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    (e.currentTarget as HTMLButtonElement).blur();
+                    triggerManualJump("p1");
+                  }}
+                  title="Aerial Jump (+ Dash/Z mid-air for Meteor Strike)"
+                  className="px-2.5 py-2 rounded-xl bg-slate-950/90 hover:bg-sky-500/20 border border-sky-400/45 text-sky-200 font-display font-bold text-[11px] uppercase cursor-pointer"
+                >
+                  JUMP [J]
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    (e.currentTarget as HTMLButtonElement).blur();
+                    triggerFlipSpin();
+                  }}
+                  title="Flip Spin Direction CW/CCW"
+                  className="px-2.5 py-2 rounded-xl bg-slate-950/90 hover:bg-violet-500/20 border border-violet-400/40 text-violet-200 font-display font-bold text-[11px] uppercase cursor-pointer"
+                >
+                  SPIN:{p1SpinDir.toUpperCase()} [{formatKeyCodeLabel(controlSettings.bindings.flipSpin)}]
+                </button>
+              </div>
+
+              <div className="pointer-events-auto flex flex-col items-end gap-1.5">
+                {showMoveSet && (
+                  <div className="bg-slate-950/94 border border-cyan-500/45 rounded-xl p-2.5 shadow-xl backdrop-blur-sm max-w-[340px]">
+                    <div className="flex items-center justify-between gap-3 mb-1 px-0.5">
+                      <div className="min-w-0">
+                        <div className="text-[9px] font-display font-black uppercase tracking-widest text-cyan-300 truncate">
+                          {p1Layer.name} · MOVE SET &amp; ARTS [1–4]
+                        </div>
+                        <div className="text-[9px] font-mono-tech text-amber-300/90 truncate">
+                          {p1Layer.elementLabel} · Passive: {p1Cfg.passive.name}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowMoveSet(false)}
+                        className="text-[9px] text-slate-400 hover:text-white uppercase font-bold cursor-pointer shrink-0"
+                      >
+                        Hide
+                      </button>
+                    </div>
+                    <div className="space-y-1">
+                      {p1Moves.map((mv) => (
+                        <button
+                          key={mv.kind}
+                          type="button"
+                          onClick={() => triggerManualMoveCard("p1", mv.kind)}
+                          title={mv.shortEffect}
+                          className="w-full text-left px-2 py-1 rounded-lg bg-slate-900/90 hover:bg-cyan-500/20 border border-slate-800 hover:border-cyan-400/50 transition flex items-center justify-between gap-2 cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[10px] font-display font-bold text-white truncate">
+                              {mv.name}
+                            </div>
+                            <div className="text-[9px] text-slate-400 truncate">{mv.shortEffect}</div>
+                          </div>
+                          <span className="shrink-0 px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/40 text-cyan-300 font-mono-tech font-bold text-[9px]">
+                            {mv.comboKeys.split("  (")[0]}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 )}
+
+                <div className="flex items-center gap-2">
+                  {!showMoveSet && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        (e.currentTarget as HTMLButtonElement).blur();
+                        setShowMoveSet(true);
+                      }}
+                      className="px-2.5 py-2 rounded-xl bg-slate-950/90 hover:bg-cyan-500/20 border border-cyan-400/40 text-cyan-300 font-display font-bold text-[11px] uppercase cursor-pointer"
+                    >
+                      Moves
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      (e.currentTarget as HTMLButtonElement).blur();
+                      togglePauseMatch();
+                    }}
+                    className="px-3 py-2 rounded-xl bg-slate-950/90 hover:bg-amber-500/20 border border-amber-400/45 text-amber-200 font-display font-bold text-xs uppercase flex items-center gap-1 cursor-pointer"
+                  >
+                    <Pause className="w-3.5 h-3.5" /> Pause [{formatKeyCodeLabel(controlSettings.bindings.pause)}]
+                  </button>
+                  {onExitArena && (
+                    <button
+                      onClick={onExitArena}
+                      className="px-3 py-2 rounded-xl bg-slate-950/85 hover:bg-slate-800 border border-slate-700 text-xs text-slate-300 cursor-pointer"
+                    >
+                      End Match
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           ) : (
