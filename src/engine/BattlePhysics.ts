@@ -26,7 +26,7 @@ import {
 } from "@/config/blades/types";
 import { BATTLE_CONFIG } from "@/engine/battleConfig";
 import { ClashState, resolveClash, updateTilt } from "@/engine/clash.mjs";
-import { loadRailRingMap } from "@/engine/mapLoader";
+import { loadArenaMap, loadRailRingMap } from "@/engine/mapLoader";
 
 export type { ActionDirectionVariant, MovementPatternType, TopActionState, TopActionType };
 
@@ -63,6 +63,16 @@ export interface MeteorImpactEvent {
   z: number;
   owner: "p1" | "p2";
   colorHex: string;
+}
+
+export interface BlockHitEvent {
+  index: number;
+  x: number;
+  y: number;
+  z: number;
+  remainingHp: number;
+  broken: boolean;
+  dmg: number;
 }
 
 export interface TargetLockEvent {
@@ -199,11 +209,23 @@ export interface BladeState {
   trail: Array<{ x: number; y: number; z: number }>;
 }
 
+export interface ArenaBlockState {
+  index: number;
+  x: number;
+  z: number;
+  halfSize: number;
+  hp: number;
+  maxHp: number;
+  p1Cooldown: number;
+  p2Cooldown: number;
+}
+
 export interface ArenaSimulation {
   stadium: StadiumConfig;
   p1: BladeState;
   p2: BladeState;
   clashState: ClashState;
+  mapBlocks: ArenaBlockState[];
   elapsed: number;
   lastAwakeningTime: number;
   lastStrongClashTime: number;
@@ -225,9 +247,20 @@ export interface ArenaPillar {
   z: number;
   radius: number;
   height: number;
+  restitution?: number;
 }
 
 export function getStadiumPillars(stadium: StadiumConfig): ArenaPillar[] {
+  if (stadium.mapId) {
+    const m = loadArenaMap(stadium.mapId, stadium.dishRadius);
+    return m.pillars.map((pil) => ({
+      x: pil.x,
+      z: pil.z,
+      radius: pil.radius,
+      height: 0.95,
+      restitution: pil.restitution,
+    }));
+  }
   if (stadium.arenaShape !== "fortress_pillars") return [];
   const pr = stadium.dishRadius * 0.45;
   const pillars: ArenaPillar[] = [];
@@ -238,6 +271,7 @@ export function getStadiumPillars(stadium: StadiumConfig): ArenaPillar[] {
       z: Math.sin(a) * pr,
       radius: 0.65,
       height: 0.92,
+      restitution: 0.85,
     });
   }
   return pillars;
@@ -263,6 +297,22 @@ export function getDishHeight(x: number, z: number, stadium: StadiumConfig): num
 }
 
 export function isAngleInPocket(x: number, z: number, stadium: StadiumConfig): boolean {
+  if (stadium.mapId) {
+    const m = loadArenaMap(stadium.mapId, stadium.dishRadius);
+    if (m.gaps.length === 0) return false;
+    // Spec Section 1: 0 deg is +x, counter-clockwise; Three.js floor uses z = -y.
+    let deg = (Math.atan2(-z, x) * 180) / Math.PI;
+    if (deg < 0) deg += 360;
+    for (let i = 0; i < m.gaps.length; i++) {
+      const g = m.gaps[i];
+      let target = g.centerDeg % 360;
+      if (target < 0) target += 360;
+      const rawDiff = Math.abs(deg - target);
+      const diff = Math.min(rawDiff, 360 - rawDiff);
+      if (diff <= g.halfWidthDeg) return true;
+    }
+    return false;
+  }
   if (stadium.ringOutOpenings <= 0) return false;
   const angle = Math.atan2(z, x);
   const normalized = angle < 0 ? angle + Math.PI * 2 : angle;
@@ -284,7 +334,19 @@ export function createInitialSimulation(
   const p1Stats = computeBuildPhysics(p1Build, p1Upgrades);
   const p2Stats = computeBuildPhysics(p2Build, p2Upgrades);
 
-  const mapSpec = stadium.mapId === "rail_ring" ? loadRailRingMap(stadium.dishRadius) : null;
+  const mapSpec = stadium.mapId ? loadArenaMap(stadium.mapId, stadium.dishRadius) : null;
+  const mapBlocks: ArenaBlockState[] = mapSpec
+    ? mapSpec.blocks.map((blk, index) => ({
+        index,
+        x: blk.x,
+        z: blk.z,
+        halfSize: blk.halfSize,
+        hp: blk.maxHp,
+        maxHp: blk.maxHp,
+        p1Cooldown: 0,
+        p2Cooldown: 0,
+      }))
+    : [];
 
   const initBlade = (
     id: "p1" | "p2",
@@ -397,6 +459,7 @@ export function createInitialSimulation(
     p1: initBlade("p1", p1Build, p1Stats, p1Launch, -1),
     p2: initBlade("p2", p2Build, p2Stats, p2Launch, 1),
     clashState: {},
+    mapBlocks,
     elapsed: 0,
     lastAwakeningTime: -999,
     lastStrongClashTime: -999,
@@ -716,6 +779,7 @@ export function stepSimulation(
   comboTriggered: ComboTriggerEvent | null;
   meteorImpacts: MeteorImpactEvent[];
   targetLockEvent: TargetLockEvent | null;
+  blockHits: BlockHitEvent[];
 } {
   const clashes: ClashEvent[] = [];
   const triangleCounters: TriangleCounterEvent[] = [];
@@ -723,6 +787,7 @@ export function stepSimulation(
   const perfectDodgeEvents: PerfectDodgeEvent[] = [];
   const turnEvents: TurnStreakEvent[] = [];
   const meteorImpacts: MeteorImpactEvent[] = [];
+  const blockHits: BlockHitEvent[] = [];
   let specialTriggered: "p1" | "p2" | null = null;
   const specialsTriggered: ("p1" | "p2")[] = [];
   let dashTriggered: "p1" | "p2" | null = null;
@@ -744,6 +809,7 @@ export function stepSimulation(
       comboTriggered,
       meteorImpacts,
       targetLockEvent,
+      blockHits,
     };
   }
 
@@ -767,11 +833,16 @@ export function stepSimulation(
       comboTriggered,
       meteorImpacts,
       targetLockEvent,
+      blockHits,
     };
   }
 
   sim.elapsed += dt;
   const pillars = getStadiumPillars(sim.stadium);
+  for (let bi = 0; bi < sim.mapBlocks.length; bi++) {
+    sim.mapBlocks[bi].p1Cooldown = Math.max(0, sim.mapBlocks[bi].p1Cooldown - dt);
+    sim.mapBlocks[bi].p2Cooldown = Math.max(0, sim.mapBlocks[bi].p2Cooldown - dt);
+  }
   const preStepRpm1 = sim.p1.rpm;
   const preStepRpm2 = sim.p2.rpm;
 
@@ -1500,7 +1571,8 @@ export function stepSimulation(
       }
     }
 
-    // Fortress Pillars
+    // Arena Pillars (solid bounce, restitution 0.7 on maps.json arenas)
+    const structTopR = sim.stadium.mapId ? sim.stadium.dishRadius * 0.05 : BLADE_COLLISION_RADIUS * 0.72;
     for (let p = 0; p < pillars.length; p++) {
       const pil = pillars[p];
       const pilBaseY = getDishHeight(pil.x, pil.z, sim.stadium);
@@ -1508,29 +1580,131 @@ export function stepSimulation(
         const pdx = b.x - pil.x;
         const pdz = b.z - pil.z;
         const pDist = Math.hypot(pdx, pdz);
-        const minPilDist = pil.radius + BLADE_COLLISION_RADIUS * 0.72;
-        if (pDist < minPilDist && pDist > 0.0001) {
-          const pnx = pdx / pDist;
-          const pnz = pdz / pDist;
-          b.x = pil.x + pnx * (minPilDist + 0.02);
-          b.z = pil.z + pnz * (minPilDist + 0.02);
+        const minPilDist = pil.radius + structTopR;
+        if (pDist < minPilDist) {
+          const pnx = pDist > 0.0001 ? pdx / pDist : 1;
+          const pnz = pDist > 0.0001 ? pdz / pDist : 0;
+          b.x = pil.x + pnx * (minPilDist + 0.015);
+          b.z = pil.z + pnz * (minPilDist + 0.015);
           const pvn = b.vx * pnx + b.vz * pnz;
           if (pvn < 0) {
-            b.vx -= 1.85 * pvn * pnx;
-            b.vz -= 1.85 * pvn * pnz;
+            const pilRest = pil.restitution ?? 0.7;
+            b.vx -= (1 + pilRest) * pvn * pnx;
+            b.vz -= (1 + pilRest) * pvn * pnz;
           }
+        }
+      }
+    }
+
+    // Destructible Map Blocks (3 HP, dash deals 2, returns next round)
+    for (let bi = 0; bi < sim.mapBlocks.length; bi++) {
+      const blk = sim.mapBlocks[bi];
+      if (blk.hp <= 0) continue;
+      const blkBaseY = getDishHeight(blk.x, blk.z, sim.stadium);
+      if (b.y >= blkBaseY + 0.85) continue;
+
+      const minX = blk.x - blk.halfSize;
+      const maxX = blk.x + blk.halfSize;
+      const minZ = blk.z - blk.halfSize;
+      const maxZ = blk.z + blk.halfSize;
+      const closestX = Math.max(minX, Math.min(maxX, b.x));
+      const closestZ = Math.max(minZ, Math.min(maxZ, b.z));
+      let bdx = b.x - closestX;
+      let bdz = b.z - closestZ;
+      const bDist = Math.hypot(bdx, bdz);
+
+      let hitBlock = false;
+      let nx = 0;
+      let nz = 0;
+      if (bDist < structTopR) {
+        hitBlock = true;
+        if (bDist > 0.0001) {
+          nx = bdx / bDist;
+          nz = bdz / bDist;
+          b.x = closestX + nx * (structTopR + 0.015);
+          b.z = closestZ + nz * (structTopR + 0.015);
+        } else {
+          // Center inside block fallback: push out nearest edge cleanly so top never gets trapped
+          const dLeft = Math.abs(b.x - minX);
+          const dRight = Math.abs(maxX - b.x);
+          const dTop = Math.abs(b.z - minZ);
+          const dBot = Math.abs(maxZ - b.z);
+          const minEdge = Math.min(dLeft, dRight, dTop, dBot);
+          if (minEdge === dLeft) { nx = -1; b.x = minX - structTopR - 0.015; }
+          else if (minEdge === dRight) { nx = 1; b.x = maxX + structTopR + 0.015; }
+          else if (minEdge === dTop) { nz = -1; b.z = minZ - structTopR - 0.015; }
+          else { nz = 1; b.z = maxZ + structTopR + 0.015; }
+        }
+      }
+
+      if (hitBlock) {
+        const vn = b.vx * nx + b.vz * nz;
+        if (vn < 0) {
+          b.vx -= 1.65 * vn * nx;
+          b.vz -= 1.65 * vn * nz;
+        }
+        const cd = b.id === "p1" ? blk.p1Cooldown : blk.p2Cooldown;
+        if (cd <= 0) {
+          if (b.id === "p1") blk.p1Cooldown = 0.18;
+          else blk.p2Cooldown = 0.18;
+          const isDashHit =
+            (b.activeAction === "dash" ||
+              b.activeAction === "zigzag_blitz" ||
+              b.activeAction === "signature_art" ||
+              b.activeAction === "special") &&
+            (b.state === "active" || b.railDashTimer > 0);
+          const dmg = isDashHit ? 2 : 1;
+          blk.hp = Math.max(0, blk.hp - dmg);
+          blockHits.push({
+            index: blk.index,
+            x: blk.x,
+            y: blkBaseY + 0.35,
+            z: blk.z,
+            remainingHp: blk.hp,
+            broken: blk.hp <= 0,
+            dmg,
+          });
         }
       }
     }
 
     // 7. Rim boundary & Ring-Out pocket
     const newR = Math.hypot(b.x, b.z);
-    const rimLimit = sim.stadium.dishRadius * 0.94;
-    if (newR >= rimLimit) {
+    const isMappedArena = Boolean(sim.stadium.mapId);
+    const rimLimit = isMappedArena ? sim.stadium.dishRadius : sim.stadium.dishRadius * 0.94;
+    const pocketHit = isAngleInPocket(b.x, b.z, sim.stadium);
+
+    if (isMappedArena) {
+      const ringOutImmune = isAwakened && activeCfg.awakening.ringOutImmunity;
+      if (newR >= rimLimit && pocketHit && !ringOutImmune) {
+        b.ringOut = true;
+        b.vy = Math.max(b.vy, 3.2);
+      } else if (!pocketHit && newR >= rimLimit - structTopR) {
+        const nx = b.x / newR;
+        const nz = b.z / newR;
+        const radialOutSpeed = b.vx * nx + b.vz * nz;
+        b.x = nx * (rimLimit - structTopR - 0.02);
+        b.z = nz * (rimLimit - structTopR - 0.02);
+        if (radialOutSpeed > 0) {
+          const wallResist = (isAwakened && activeCfg.awakening.wallZeroDrain) || b.shieldBuffTimer > 0;
+          const wallRestitution =
+            wallResist && activeCfg.awakening.wallRestitution !== null
+              ? activeCfg.awakening.wallRestitution
+              : 0.80;
+          b.vx -= (1 + wallRestitution) * radialOutSpeed * nx;
+          b.vz -= (1 + wallRestitution) * radialOutSpeed * nz;
+          if (!wallResist) {
+            b.rpm = Math.max(
+              0,
+              b.rpm - Math.min(20, radialOutSpeed * 2.0 * activeCfg.passive.wallDrainScale)
+            );
+          }
+        }
+      }
+    } else if (newR >= rimLimit) {
       const nx = b.x / newR;
       const nz = b.z / newR;
       const radialOutSpeed = b.vx * nx + b.vz * nz;
-      const pocketHit = isAngleInPocket(b.x, b.z, sim.stadium);
       const knockedIntoPocket =
         pocketHit &&
         b.lastHitAge < 1.1 &&
@@ -2018,5 +2192,6 @@ export function stepSimulation(
     comboTriggered,
     meteorImpacts,
     targetLockEvent,
+    blockHits,
   };
 }

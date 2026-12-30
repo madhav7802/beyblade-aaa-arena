@@ -3,7 +3,7 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { Reflector } from "three/examples/jsm/objects/Reflector.js";
 import { StadiumConfig } from "@/types/game";
 import { getDishHeight, getStadiumPillars, isAngleInPocket } from "@/engine/BattlePhysics";
-import { loadRailRingMap } from "@/engine/mapLoader";
+import { loadArenaMap } from "@/engine/mapLoader";
 
 const stadiumGltfLoader = new GLTFLoader();
 const stadiumGlbCache = new Map<string, Promise<THREE.Group | null>>();
@@ -44,12 +44,20 @@ import {
   getWetFloorRoughnessTexture,
 } from "@/engine/ArenaEnvironment";
 
+export interface BuiltMapBlock {
+  group: THREE.Group;
+  bodyMat: THREE.MeshStandardMaterial;
+  hpFillMesh: THREE.Mesh;
+  hpFillMat: THREE.MeshBasicMaterial;
+}
+
 export interface BuiltStadium {
   group: THREE.Group;
   animatedLeds: THREE.MeshStandardMaterial[];
   warningStrobes: THREE.MeshStandardMaterial[];
   beaconRings: THREE.Mesh[];
   volumetricBeams: THREE.Mesh[];
+  mapBlocks: BuiltMapBlock[];
   reflector: Reflector;
   reflectorGlassMat: THREE.MeshPhysicalMaterial;
   setLowQuality: (lq: boolean) => void;
@@ -199,6 +207,7 @@ export function buildStadiumMesh(stadium: StadiumConfig): BuiltStadium {
   const warningStrobes: THREE.MeshStandardMaterial[] = [];
   const beaconRings: THREE.Mesh[] = [];
   const volumetricBeams: THREE.Mesh[] = [];
+  const mapBlocks: BuiltMapBlock[] = [];
 
   const neonPrimary = new THREE.Color(stadium.neonAccentColor);
   const neonSecondary = new THREE.Color(stadium.secondaryNeonColor);
@@ -505,8 +514,8 @@ export function buildStadiumMesh(stadium: StadiumConfig): BuiltStadium {
     group.add(clampGroup);
   }
 
-  if (stadium.mapId === "rail_ring") {
-    const loadedMap = loadRailRingMap(stadium.dishRadius);
+  if (stadium.mapId) {
+    const loadedMap = loadArenaMap(stadium.mapId, stadium.dishRadius);
     loadedMap.spawns.forEach((sp, idx) => {
       const sy = getDishHeight(sp.x, sp.z, stadium) + 0.025;
       const padMat = new THREE.MeshBasicMaterial({
@@ -521,6 +530,84 @@ export function buildStadiumMesh(stadium: StadiumConfig): BuiltStadium {
       padRing.rotation.x = -Math.PI / 2;
       padRing.position.set(sp.x, sy, sp.z);
       group.add(padRing);
+    });
+
+    // Mapped solid bumper pillars (restitution 0.7)
+    loadedMap.pillars.forEach((pil) => {
+      const py = getDishHeight(pil.x, pil.z, stadium);
+      const pHeight = 0.95;
+      const pillarMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(pil.radius * 0.88, pil.radius, pHeight, 14),
+        wallMat
+      );
+      pillarMesh.position.set(pil.x, py + pHeight * 0.5, pil.z);
+      pillarMesh.receiveShadow = true;
+      group.add(pillarMesh);
+
+      const capRing = new THREE.Mesh(
+        new THREE.TorusGeometry(pil.radius * 0.90, 0.04, 8, 20),
+        ledPanelMat
+      );
+      capRing.rotation.x = Math.PI / 2;
+      capRing.position.set(pil.x, py + pHeight * 0.88, pil.z);
+      group.add(capRing);
+    });
+
+    // Mapped destructible 3-HP crate blocks
+    const blockH = 0.76;
+    const frameMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      metalness: 0.55,
+      roughness: 0.45,
+    });
+    const hpBgMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
+    loadedMap.blocks.forEach((blk) => {
+      const by = getDishHeight(blk.x, blk.z, stadium);
+      const blkGroup = new THREE.Group();
+      blkGroup.position.set(blk.x, by, blk.z);
+
+      const bodyMat = new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        emissive: 0xd97706,
+        emissiveIntensity: 0.24,
+        metalness: 0.25,
+        roughness: 0.42,
+      });
+      const bodyMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(blk.sideLength * 0.94, blockH, blk.sideLength * 0.94),
+        bodyMat
+      );
+      bodyMesh.position.y = blockH * 0.5;
+      bodyMesh.castShadow = true;
+      bodyMesh.receiveShadow = true;
+      blkGroup.add(bodyMesh);
+
+      const frameMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(blk.sideLength * 1.02, blockH * 0.20, blk.sideLength * 1.02),
+        frameMat
+      );
+      frameMesh.position.y = blockH * 0.78;
+      blkGroup.add(frameMesh);
+
+      const hpBg = new THREE.Mesh(
+        new THREE.PlaneGeometry(blk.sideLength * 0.78, 0.14),
+        hpBgMat
+      );
+      hpBg.rotation.x = -Math.PI / 2;
+      hpBg.position.y = blockH + 0.045;
+      blkGroup.add(hpBg);
+
+      const hpFillMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
+      const hpFillMesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(blk.sideLength * 0.72, 0.09),
+        hpFillMat
+      );
+      hpFillMesh.rotation.x = -Math.PI / 2;
+      hpFillMesh.position.y = blockH + 0.055;
+      blkGroup.add(hpFillMesh);
+
+      group.add(blkGroup);
+      mapBlocks.push({ group: blkGroup, bodyMat, hpFillMesh, hpFillMat });
     });
   }
 
@@ -864,6 +951,7 @@ export function buildStadiumMesh(stadium: StadiumConfig): BuiltStadium {
     warningStrobes,
     beaconRings,
     volumetricBeams,
+    mapBlocks,
     reflector,
     reflectorGlassMat,
     setLowQuality,

@@ -1884,6 +1884,13 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       stutterCount = 0;
       warmupFrames = 10;
       summonCircle.update(0, 0, 0, 0);
+      builtStadium.mapBlocks.forEach((blk) => {
+        blk.group.visible = true;
+        blk.bodyMat.color.setHex(0xf59e0b);
+        blk.bodyMat.emissive.setHex(0xd97706);
+        blk.hpFillMesh.scale.x = 1;
+        blk.hpFillMat.color.setHex(0xfacc15);
+      });
       p1AwakenBeast.group.visible = false;
       p2AwakenBeast.group.visible = false;
       (scene.background as THREE.Color).setHex(0x02040a);
@@ -3184,6 +3191,44 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             if (stepOut.jumpTriggered) {
               soundEngine.playJump();
               triggerMoveTag(stepOut.jumpTriggered, "AERIAL JUMP", "#38bdf8");
+            }
+
+            if (stepOut.blockHits.length > 0) {
+              stepOut.blockHits.forEach((bh) => {
+                const vis = builtStadium.mapBlocks[bh.index];
+                if (vis) {
+                  if (bh.broken) {
+                    vis.group.visible = false;
+                  } else {
+                    vis.hpFillMesh.scale.x = Math.max(0.05, bh.remainingHp / 3);
+                    vis.bodyMat.color.setHex(bh.remainingHp === 1 ? 0xef4444 : 0xf97316);
+                    vis.bodyMat.emissive.setHex(bh.remainingHp === 1 ? 0xdc2626 : 0xea580c);
+                    vis.hpFillMat.color.setHex(bh.remainingHp === 1 ? 0xf87171 : 0xfb923c);
+                  }
+                }
+                soundEngine.playClash(bh.broken ? 0.95 : 0.55);
+                const sparkCount = bh.broken ? 14 : 6;
+                for (let sp = 0; sp < sparkCount; sp++) {
+                  const sSlot = allocSlot(sparkPool);
+                  sSlot.active = true;
+                  sSlot.mesh.visible = true;
+                  const ang = (sp / sparkCount) * Math.PI * 2 + Math.random() * 0.4;
+                  const spd = bh.broken ? 5.2 + (sp % 3) * 1.9 : 3.2 + (sp % 2) * 1.4;
+                  sSlot.mesh.position.set(bh.x, bh.y + 0.1, bh.z);
+                  sSlot.mesh.rotation.set(0, -ang, 0);
+                  sSlot.mesh.scale.setScalar(bh.broken ? 1.15 : 0.72);
+                  (sSlot.mesh.material as THREE.MeshBasicMaterial).color.setHex(
+                    sp % 2 === 0 ? 0xf59e0b : 0xfacc15
+                  );
+                  sSlot.vx = Math.cos(ang) * spd;
+                  sSlot.vy = 2.8 + (sp % 3) * 1.1;
+                  sSlot.vz = Math.sin(ang) * spd;
+                  sSlot.life = 0;
+                  sSlot.maxLife = bh.broken ? 0.42 : 0.24;
+                  sSlot.growRate = 0;
+                  sSlot.baseOpacity = 0.85;
+                }
+              });
             }
 
             if (stepOut.dashTriggered) {
