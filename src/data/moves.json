@@ -53,6 +53,61 @@
       },
       "banner": "/assets/cutscenes/cutscene-red-tiger.jpg",
       "colorHex": "#ef4444"
+    },
+    {
+      "id": "lion_royal_guard",
+      "name": "Royal Guard",
+      "blade": "chronos_valkyrie",
+      "bladeAlias": "gold_lion",
+      "type": "sp",
+      "cost": 40,
+      "cooldown": 6,
+      "windup": 0.35,
+      "active": 2.0,
+      "recover": 0.4,
+      "motion": {
+        "kind": "guard_stance",
+        "speed": 0.65,
+        "knockbackScale": 0.5
+      },
+      "hit": {
+        "radius": 0.1,
+        "damage": 10,
+        "knockback": 0.7
+      },
+      "fx": {
+        "trail": "gold_rings",
+        "impact": "gold_rings"
+      },
+      "banner": "/assets/cutscenes/cutscene-gold-lion.jpg",
+      "colorHex": "#facc15"
+    },
+    {
+      "id": "lion_roar",
+      "name": "Roar",
+      "blade": "chronos_valkyrie",
+      "bladeAlias": "gold_lion",
+      "type": "ult",
+      "cost": 100,
+      "cooldown": 8,
+      "windup": 0.25,
+      "active": 0.55,
+      "recover": 0.4,
+      "motion": {
+        "kind": "roar_wave",
+        "speed": 0.4
+      },
+      "hit": {
+        "radius": 0.45,
+        "damage": 18,
+        "knockback": 1.95
+      },
+      "fx": {
+        "trail": "gold_rings",
+        "impact": "gold_rings"
+      },
+      "banner": "/assets/cutscenes/cutscene-gold-lion.jpg",
+      "colorHex": "#eab308"
     }
   ]
 }

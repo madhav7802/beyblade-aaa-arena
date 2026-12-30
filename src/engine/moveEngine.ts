@@ -29,6 +29,7 @@ export interface DataMoveSpec {
   motion: {
     kind: DataMotionKind;
     speed: number;
+    knockbackScale?: number;
   };
   hit: {
     radius: number;
@@ -48,6 +49,7 @@ export interface DataMoveRuntime {
   activeMove: DataMoveSpec | null;
   phaseTimer: number;
   cooldownTimer: number;
+  cooldowns: { sp: number; ult: number };
   hitApplied: boolean;
   dashStep: number;
   dirX: number;
@@ -74,6 +76,7 @@ export function createInitialDataMoveRuntime(): DataMoveRuntime {
     activeMove: null,
     phaseTimer: 0,
     cooldownTimer: 0,
+    cooldowns: { sp: 0, ult: 0 },
     hitApplied: false,
     dashStep: 0,
     dirX: 1,
@@ -122,6 +125,13 @@ export function getDataMoveSteeringScale(rt: DataMoveRuntime): number {
   return 1.0;
 }
 
+export function getDataMoveKnockbackScale(rt: DataMoveRuntime): number {
+  if (rt.phase === "active" && typeof rt.activeMove?.motion.knockbackScale === "number") {
+    return rt.activeMove.motion.knockbackScale;
+  }
+  return 1.0;
+}
+
 /**
  * Step 1 (Press): Check meter & cooldown. Spend once on entry, enter windup.
  */
@@ -134,7 +144,10 @@ export function tryStartDataMove(
   outEvents: DataMoveTimelineEvent[]
 ): boolean {
   if (actor.ringOut || actor.bursted || actor.rpm <= 150) return false;
-  if (rt.phase !== "ready" || rt.cooldownTimer > 0) return false;
+  // Disallow overlapping moves while in windup/active/recover, allow ULT even during SP cooldown
+  if (rt.phase === "windup" || rt.phase === "active" || rt.phase === "recover") return false;
+  const slotCd = move.type === "ult" ? rt.cooldowns.ult : rt.cooldowns.sp;
+  if (slotCd > 0) return false;
   if (actor.spirit < move.cost) return false;
 
   // Spend once on entry
@@ -179,7 +192,7 @@ export function interruptDataMove(
     return;
   }
   const mv = rt.activeMove;
-  rt.phase = "ready";
+  rt.phase = rt.cooldowns.sp > 0 || rt.cooldowns.ult > 0 ? "cooldown" : "ready";
   rt.activeMove = null;
   rt.phaseTimer = 0;
   rt.hitApplied = false;
@@ -229,6 +242,7 @@ export function stepDataMove(
     bursted: boolean;
     ringOut: boolean;
     lastHitAge: number;
+    dataMove?: DataMoveRuntime;
   },
   onImpactHit: (hit: {
     move: DataMoveSpec;
@@ -237,6 +251,10 @@ export function stepDataMove(
   }) => void,
   outEvents: DataMoveTimelineEvent[]
 ): void {
+  // Tick per-type cooldowns independently so SP cooldown doesn't lock out ULT
+  if (rt.cooldowns.sp > 0) rt.cooldowns.sp = Math.max(0, rt.cooldowns.sp - dt);
+  if (rt.cooldowns.ult > 0) rt.cooldowns.ult = Math.max(0, rt.cooldowns.ult - dt);
+
   // Handle cooldown state
   if (rt.phase === "cooldown") {
     rt.cooldownTimer = Math.max(0, rt.cooldownTimer - dt);
@@ -282,6 +300,12 @@ export function stepDataMove(
         const pz = rt.dirX;
         actor.vx = (rt.dirX + px * 0.14) * dashSpd;
         actor.vz = (rt.dirZ + pz * 0.14) * dashSpd;
+      } else if (mv.motion.kind === "guard_stance" || mv.motion.kind === "brace_stance") {
+        actor.vx *= 0.45;
+        actor.vz *= 0.45;
+      } else if (mv.motion.kind === "roar_wave") {
+        actor.vx *= 0.35;
+        actor.vz *= 0.35;
       }
 
       outEvents.push({
@@ -331,17 +355,27 @@ export function stepDataMove(
       });
     }
 
+    if (mv.motion.kind === "guard_stance" || mv.motion.kind === "brace_stance") {
+      const holdDamp = Math.max(0.2, 1 - 1.8 * dt);
+      actor.vx *= holdDamp;
+      actor.vz *= holdDamp;
+    }
+
     // Active hit-box check (one hit per target per move/dash, on real contact only)
     if (!rt.hitApplied && !foe.ringOut && !foe.bursted && Math.abs(foe.y - actor.y) < 1.2) {
       const hdx = foe.x - actor.x;
       const hdz = foe.z - actor.z;
       const dist = Math.hypot(hdx, hdz);
-      const hitEnvelope = actor.r + foe.r + Math.max(0.08, mv.hit.radius * arenaRadius * 0.35);
+      const hitEnvelope =
+        mv.motion.kind === "roar_wave"
+          ? Math.max(actor.r + foe.r + 0.12, mv.hit.radius * arenaRadius)
+          : actor.r + foe.r + Math.max(0.08, mv.hit.radius * arenaRadius * 0.35);
       if (dist <= hitEnvelope) {
         rt.hitApplied = true;
         const ix = dist > 0.001 ? hdx / dist : rt.dirX;
         const iz = dist > 0.001 ? hdz / dist : rt.dirZ;
-        const kbSpeed = mv.hit.knockback * 9.5;
+        const foeKbScale = foe.dataMove ? getDataMoveKnockbackScale(foe.dataMove) : 1.0;
+        const kbSpeed = mv.hit.knockback * 9.5 * foeKbScale;
         foe.vx += ix * kbSpeed;
         foe.vz += iz * kbSpeed;
         foe.lastHitAge = 0;
@@ -383,6 +417,8 @@ export function stepDataMove(
   if (rt.phase === "recover" && rt.phaseTimer <= 0) {
     rt.phase = "cooldown";
     rt.cooldownTimer = mv.cooldown;
+    if (mv.type === "ult") rt.cooldowns.ult = mv.cooldown;
+    else rt.cooldowns.sp = mv.cooldown;
     rt.activeMove = null;
     rt.hitApplied = false;
     rt.dashStep = 0;

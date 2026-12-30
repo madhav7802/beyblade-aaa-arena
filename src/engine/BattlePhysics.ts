@@ -33,6 +33,7 @@ import {
   DataMoveSpec,
   DataMoveTimelineEvent,
   getDataMove,
+  getDataMoveKnockbackScale,
   getDataMoveSteeringScale,
   interruptDataMove,
   stepDataMove,
@@ -1985,7 +1986,23 @@ export function stepSimulation(
   const b1 = sim.p1;
   const b2 = sim.p2;
   if (!b1.ringOut && !b2.ringOut && !b1.bursted && !b2.bursted && Math.abs(b2.y - b1.y) < 1.25) {
+    const b1PreVx = b1.vx;
+    const b1PreVz = b1.vz;
+    const b2PreVx = b2.vx;
+    const b2PreVz = b2.vz;
     const hitSpeed = resolveClash(b1, b2, sim.elapsed, sim.clashState);
+    if (hitSpeed > 0) {
+      const kb1 = getDataMoveKnockbackScale(b1.dataMove);
+      const kb2 = getDataMoveKnockbackScale(b2.dataMove);
+      if (kb1 < 1) {
+        b1.vx = b1PreVx + (b1.vx - b1PreVx) * kb1;
+        b1.vz = b1PreVz + (b1.vz - b1PreVz) * kb1;
+      }
+      if (kb2 < 1) {
+        b2.vx = b2PreVx + (b2.vx - b2PreVx) * kb2;
+        b2.vz = b2PreVz + (b2.vz - b2PreVz) * kb2;
+      }
+    }
     b1.tiltX = b1.tilt * Math.sin(b1.tiltDir);
     b1.tiltZ = -b1.tilt * Math.cos(b1.tiltDir);
     b2.tiltX = b2.tilt * Math.sin(b2.tiltDir);

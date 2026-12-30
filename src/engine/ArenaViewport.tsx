@@ -3269,6 +3269,39 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                       arc.growRate = 1.6;
                       arc.baseOpacity = 0.88;
                     }
+                  } else if (ev.move.fx.trail === "gold_rings") {
+                    for (let gi = 0; gi < 2; gi++) {
+                      const gw = allocSlot(wavePool);
+                      gw.active = true;
+                      gw.mesh.visible = true;
+                      gw.mesh.position.set(ev.x, ev.y + 0.14 + gi * 0.10, ev.z);
+                      gw.mesh.scale.setScalar(0.85 + gi * 0.35);
+                      (gw.mesh.material as THREE.MeshBasicMaterial).color.setHex(gi === 0 ? cHex : 0xfef08a);
+                      gw.vx = 0;
+                      gw.vy = 0;
+                      gw.vz = 0;
+                      gw.life = 0;
+                      gw.maxLife = ev.move.type === "ult" ? 0.48 : 0.36;
+                      gw.growRate = ev.move.type === "ult" ? 13.5 - gi * 2.5 : 8.5 - gi * 2.0;
+                      gw.baseOpacity = 0.78;
+                    }
+                    for (let sp = 0; sp < 10; sp++) {
+                      const ang = (sp / 10) * Math.PI * 2;
+                      const sSlot = allocSlot(sparkPool);
+                      sSlot.active = true;
+                      sSlot.mesh.visible = true;
+                      sSlot.mesh.position.set(ev.x, ev.y + 0.18, ev.z);
+                      sSlot.mesh.rotation.set(0, -ang, 0);
+                      sSlot.mesh.scale.setScalar(0.85);
+                      (sSlot.mesh.material as THREE.MeshBasicMaterial).color.setHex(sp % 2 === 0 ? cHex : 0xfef08a);
+                      sSlot.vx = Math.cos(ang) * 6.5;
+                      sSlot.vy = 1.8 + (sp % 3) * 0.6;
+                      sSlot.vz = Math.sin(ang) * 6.5;
+                      sSlot.life = 0;
+                      sSlot.maxLife = 0.28;
+                      sSlot.growRate = 0;
+                      sSlot.baseOpacity = 0.85;
+                    }
                   }
                 } else if (ev.event === "impact") {
                   shakeIntensity = Math.max(shakeIntensity, reducedFlashRef.current ? 0.04 : 0.13);
@@ -3292,6 +3325,21 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                       arc.growRate = 2.0;
                       arc.baseOpacity = 0.92;
                     }
+                  } else if (ev.move.fx.impact === "gold_rings") {
+                    triggerScreenFlash("rgba(250,204,21,0.75)");
+                    const gw = allocSlot(wavePool);
+                    gw.active = true;
+                    gw.mesh.visible = true;
+                    gw.mesh.position.set(ev.x, ev.y + 0.16, ev.z);
+                    gw.mesh.scale.setScalar(1.1);
+                    (gw.mesh.material as THREE.MeshBasicMaterial).color.setHex(cHex);
+                    gw.vx = 0;
+                    gw.vy = 0;
+                    gw.vz = 0;
+                    gw.life = 0;
+                    gw.maxLife = 0.42;
+                    gw.growRate = 12.5;
+                    gw.baseOpacity = 0.82;
                   }
                   for (let sp = 0; sp < 14; sp++) {
                     const sSlot = allocSlot(sparkPool);
@@ -3837,9 +3885,18 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         const shieldActive =
           !state.bursted &&
           !state.ringOut &&
-          (state.shieldBuffTimer > 0 || (state.state === "active" && state.activeAction === "guard"));
+          (state.shieldBuffTimer > 0 ||
+            (state.state === "active" && state.activeAction === "guard") ||
+            (state.dataMove.phase === "active" &&
+              (state.dataMove.activeMove?.motion.kind === "guard_stance" ||
+                state.dataMove.activeMove?.motion.kind === "brace_stance")));
         shieldMesh.visible = shieldActive;
         if (shieldActive) {
+          const shieldColorHex =
+            state.dataMove.phase === "active" && state.dataMove.activeMove
+              ? state.dataMove.activeMove.colorHex
+              : "#38bdf8";
+          (shieldMesh.material as THREE.MeshBasicMaterial).color.set(shieldColorHex);
           shieldMesh.position.set(state.x, state.y + 0.22, state.z);
           shieldMesh.rotation.y += rawDt * 2.2;
           const pulse = 1.0 + Math.sin(now * 0.015) * 0.05;
@@ -4699,10 +4756,12 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         if (touchSpBtnRef.current) {
           const dm = sim.p1.dataMove;
           const spSpecActive = dm.activeMove !== null || dm.phase !== "ready";
-          const hasDataCatalogSp = sim.p1.build.layerId === "inferno_drake";
+          const dataSpSpec = getDataMove(sim.p1.build.layerId, "sp");
           const canState = sim.p1.state === "idle" || sim.p1.state === "recover";
-          const spReady = hasDataCatalogSp
-            ? dm.phase === "ready" && dm.cooldownTimer <= 0 && sim.p1.spirit >= 40
+          const spReady = dataSpSpec
+            ? (dm.phase === "ready" || dm.phase === "cooldown") &&
+              dm.cooldowns.sp <= 0 &&
+              sim.p1.spirit >= dataSpSpec.cost
             : (canState && sim.p1.comboArtCooldown <= 0) || sim.p1.targetLockWindowTimer > 0 || sim.p1.counterLockWindowTimer > 0 || sim.p1.freeCounterTimer > 0;
           touchSpBtnRef.current.disabled = !spReady && !spSpecActive;
           touchSpBtnRef.current.dataset.ready =
