@@ -30,6 +30,7 @@ import { LoadedArenaRail, loadArenaMap } from "@/engine/mapLoader";
 import {
   createInitialDataMoveRuntime,
   DataMoveRuntime,
+  DataMoveSpec,
   DataMoveTimelineEvent,
   getDataMove,
   getDataMoveSteeringScale,
@@ -249,6 +250,7 @@ export interface ArenaSimulation {
   hitStopTimer: number;
   cinematicTimer: number;
   cinematicFocus: "p1" | "p2" | "center" | null;
+  ultCutscene: { owner: "p1" | "p2"; remaining: number; move: DataMoveSpec } | null;
   clashCount: number;
   maxImpactForce: number;
   specialsUsed: number;
@@ -491,6 +493,7 @@ export function createInitialSimulation(
     hitStopTimer: 0,
     cinematicTimer: 0,
     cinematicFocus: null,
+    ultCutscene: null,
     clashCount: 0,
     maxImpactForce: 0,
     specialsUsed: 0,
@@ -806,6 +809,7 @@ export function stepSimulation(
   targetLockEvent: TargetLockEvent | null;
   blockHits: BlockHitEvent[];
   moveTimelineEvents: DataMoveTimelineEvent[];
+  ultCutsceneEvent: { owner: "p1" | "p2"; move: DataMoveSpec; stage: "start" | "end" } | null;
 } {
   const clashes: ClashEvent[] = [];
   const triangleCounters: TriangleCounterEvent[] = [];
@@ -821,6 +825,7 @@ export function stepSimulation(
   let jumpTriggered: "p1" | "p2" | null = null;
   let comboTriggered: ComboTriggerEvent | null = null;
   let targetLockEvent: TargetLockEvent | null = null;
+  let ultCutsceneEvent: { owner: "p1" | "p2"; move: DataMoveSpec; stage: "start" | "end" } | null = null;
 
   if (sim.finished) {
     return {
@@ -838,6 +843,34 @@ export function stepSimulation(
       targetLockEvent,
       blockHits,
       moveTimelineEvents,
+      ultCutsceneEvent,
+    };
+  }
+
+  // Section 5: ULT 1.2s cut scene freezes both tops, the meter and all timers
+  if (sim.ultCutscene && sim.ultCutscene.remaining > 0) {
+    sim.ultCutscene.remaining = Math.max(0, sim.ultCutscene.remaining - dt);
+    if (sim.ultCutscene.remaining <= 0) {
+      const ended = sim.ultCutscene;
+      sim.ultCutscene = null;
+      ultCutsceneEvent = { owner: ended.owner, move: ended.move, stage: "end" };
+    }
+    return {
+      clashes,
+      triangleCounters,
+      dodgeEvents,
+      perfectDodgeEvents,
+      turnEvents,
+      specialTriggered,
+      specialsTriggered,
+      dashTriggered,
+      jumpTriggered,
+      comboTriggered,
+      meteorImpacts,
+      targetLockEvent,
+      blockHits,
+      moveTimelineEvents,
+      ultCutsceneEvent,
     };
   }
 
@@ -863,6 +896,7 @@ export function stepSimulation(
       targetLockEvent,
       blockHits,
       moveTimelineEvents,
+      ultCutsceneEvent,
     };
   }
 
@@ -1192,7 +1226,19 @@ export function stepSimulation(
       b.bufferedAction = null;
       b.bufferedBackHeld = false;
       b.bufferedTimer = 0;
-      if (enterBladeAction(sim, b, foe, activeCfg, execAction, execVariant, arrowHeld)) {
+      const dataUlt = execAction === "special" ? getDataMove(b.build.layerId, "ult") : null;
+      if (execAction === "special" && dataUlt) {
+        // One ULT at a time; if both press, the first wins and the other keeps its meter
+        if (!sim.ultCutscene && tryStartDataMove(b.id, b.dataMove, dataUlt, b, foe, moveTimelineEvents)) {
+          sim.ultCutscene = { owner: b.id, remaining: 1.2, move: dataUlt };
+          sim.specialsUsed += 1;
+          sim.lastAwakeningTime = sim.elapsed;
+          ultCutsceneEvent = { owner: b.id, move: dataUlt, stage: "start" };
+        }
+      } else if (
+        !(execAction === "special" && sim.ultCutscene) &&
+        enterBladeAction(sim, b, foe, activeCfg, execAction, execVariant, arrowHeld)
+      ) {
         if (execAction === "special") {
           specialsTriggered.push(b.id);
           specialTriggered = specialTriggered ?? b.id;
@@ -2365,5 +2411,6 @@ export function stepSimulation(
     targetLockEvent,
     blockHits,
     moveTimelineEvents,
+    ultCutsceneEvent,
   };
 }

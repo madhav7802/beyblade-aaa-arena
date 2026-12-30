@@ -34,6 +34,7 @@ import { buildStadiumMesh } from "@/engine/StadiumBuilder3D";
 import { createSharedVfxSystem } from "@/engine/VfxSystem3D";
 import { createBattleVFX } from "@/engine/battle-vfx.mjs";
 import { BATTLE_CONFIG } from "@/engine/battleConfig";
+import { getDataMove, resolveMoveBannerArt } from "@/engine/moveEngine";
 import {
   InputMode,
   JoystickVisualState,
@@ -249,6 +250,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     abilityName: string;
     abilityDesc: string;
     image: string;
+    fallbackImage: string;
     tacticalTag: string;
     accentColor: string;
     durationMs: number;
@@ -270,12 +272,15 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       image?: string;
       accentColor: string;
       durationMs: number;
+      exactDuration?: boolean;
       priority?: boolean;
       priorityDurationMs?: number;
     }
   ) => {
     const nowMs = performance.now();
-    const clampedDuration = Math.min(opts.durationMs, BATTLE_CONFIG.hud.bannerDurationMs);
+    const clampedDuration = opts.exactDuration
+      ? opts.durationMs
+      : Math.min(opts.durationMs, BATTLE_CONFIG.hud.bannerDurationMs);
     if (!opts.priority && nowMs < cutscenePriorityUntilRef.current) return;
     if (opts.priority) {
       cutscenePriorityUntilRef.current = nowMs + Math.min(opts.priorityDurationMs ?? clampedDuration, clampedDuration);
@@ -287,12 +292,11 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const ownerCfg = getBladeCombatConfig(ownerBuild.layerId);
     const ownerModelPortrait = opts.owner === "p1" ? p1PortraitRef.current : p2PortraitRef.current;
     // Always show THIS blade's dedicated 16:9 banner first; if missing, show its own 3D model (never another blade's art)
-    const bannerSrc =
-      opts.image ||
-      ownerCfg.presentation.bannerImage ||
-      fallbackLayer.cutsceneImage ||
-      ownerModelPortrait ||
-      "";
+    const bannerSrc = resolveMoveBannerArt(
+      opts.image ?? ownerCfg.presentation.bannerImage,
+      fallbackLayer.cutsceneImage,
+      ownerModelPortrait
+    );
     setCutscene({
       uid: cutsceneUidRef.current,
       owner: opts.owner,
@@ -304,6 +308,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       abilityName: opts.abilityName,
       abilityDesc: opts.abilityDesc,
       image: bannerSrc,
+      fallbackImage: ownerModelPortrait || "",
       tacticalTag: ownerCfg.presentation.tacticalTag,
       accentColor: opts.accentColor,
       durationMs: clampedDuration,
@@ -363,6 +368,12 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     reducedFlashRef.current = reducedFlash;
   }, [reducedFlash]);
 
+  const serializeBuildKey = (b: BladeBuild) =>
+    `${b.name}|${b.layerId}|${b.discId}|${b.tipId}|${b.spinDirection}|${JSON.stringify(b.customColours ?? null)}`;
+  const stadiumKey = stadium.id;
+  const p1BuildKey = serializeBuildKey(p1Build);
+  const p2BuildKey = serializeBuildKey(p2Build);
+
   // Instant 0ms Rematch Reset (does NOT destroy WebGLRenderer, ShadowMap, or Shader Cache!)
   useEffect(() => {
     phaseRef.current = "prelaunch";
@@ -387,7 +398,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       }, 100);
       return () => window.clearTimeout(t);
     }
-  }, [matchKey, stadium, p1Build, p2Build]);
+  }, [matchKey, stadiumKey, p1BuildKey, p2BuildKey]);
 
   // Auto-launch if remote opponent triggered launch in Online PvP
   useEffect(() => {
@@ -1068,6 +1079,10 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     [
       p1CfgInit.presentation.bannerImage ?? p1Layer.cutsceneImage,
       p2CfgInit.presentation.bannerImage ?? p2Layer.cutsceneImage,
+      getDataMove(p1Build.layerId, "sp")?.banner,
+      getDataMove(p1Build.layerId, "ult")?.banner,
+      getDataMove(p2Build.layerId, "sp")?.banner,
+      getDataMove(p2Build.layerId, "ult")?.banner,
     ].forEach((src) => {
       if (src) {
         const img = new Image();
@@ -2891,6 +2906,18 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         if (nextQueued) beginAwakeningSequence(nextQueued, sim);
       }
 
+      const ultFrozen = Boolean(sim.ultCutscene && sim.ultCutscene.remaining > 0);
+      if (ultFrozen && sim.ultCutscene) {
+        arenaDarkenFactor = Math.min(arenaDarkenFactor, BATTLE_CONFIG.flash.clashDimFactor);
+        topGlowBoost = Math.max(topGlowBoost, 1.75);
+        const uOwner = sim.ultCutscene.owner === "p1" ? sim.p1 : sim.p2;
+        const uTheme = getBladeVfxTheme(uOwner.build.layerId);
+        rimCyan.color.setHex(uTheme.emissiveHex);
+        rimCool.color.setHex(uTheme.secondaryHex);
+        summonCircle.setThemeColors(uTheme.primaryHex, uTheme.emissiveHex, uTheme.secondaryHex);
+        summonCircle.update(now * 0.001, 0.9, 1.0, 0.65);
+      }
+
       builtStadium.updateVisuals(now * 0.001, clashPulse, isCritical, arenaDarkenFactor);
       const baseEnv =
         qualityPresetRef.current === "high"
@@ -2932,7 +2959,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
 
       const easeRate = awakenSeq?.active ? 6.0 : targetScale < currentTimeScale ? 14 : 4.2;
       currentTimeScale += (targetScale - currentTimeScale) * (1 - Math.exp(-easeRate * rawDt));
-      const simFrameDt = rawDt * currentTimeScale;
+      const simFrameDt = ultFrozen ? rawDt : rawDt * currentTimeScale;
 
       if (phaseRef.current === "prelaunch" || phaseRef.current === "countdown") {
         // Gentle floating showcase preview of both tops spinning continuously at drop spots
@@ -3202,27 +3229,70 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                 if (ev.event === "windup") {
                   triggerMoveTag(ev.owner, ev.move.name.toUpperCase(), ev.colorHex);
                   soundEngine.playJump();
-                  announceCutsceneRef.current({
-                    owner: ev.owner,
-                    badgeLabel: `${ev.owner === "p1" ? "PLAYER 1" : "ENEMY"} · SP ART`,
-                    ownerName: ev.owner === "p1" ? p1NameRef.current : p2NameRef.current,
-                    bladeName: mvActor.build.name || mvLayer.name,
-                    elementLabel: mvLayer.elementLabel ?? mvLayer.subtitle,
-                    specialName: ev.move.name.toUpperCase(),
-                    abilityName: `${ev.move.cost} SP`,
-                    abilityDesc: ev.move.motion.kind.toUpperCase(),
-                    image: ev.move.banner || mvLayer.cutsceneImage,
-                    accentColor: ev.colorHex,
-                    durationMs: 600,
-                  });
+                  // SP banner slides in for 0.6s while play continues; ULT uses its dedicated 1.2s cut scene banner
+                  if (ev.move.type !== "ult") {
+                    announceCutsceneRef.current({
+                      owner: ev.owner,
+                      badgeLabel: `${ev.owner === "p1" ? "PLAYER 1" : "ENEMY"} · SP ART`,
+                      ownerName: ev.owner === "p1" ? p1NameRef.current : p2NameRef.current,
+                      bladeName: mvActor.build.name || mvLayer.name,
+                      elementLabel: mvLayer.elementLabel ?? mvLayer.subtitle,
+                      specialName: ev.move.name.toUpperCase(),
+                      abilityName: `${ev.move.cost} SP`,
+                      abilityDesc: ev.move.motion.kind.toUpperCase(),
+                      image: ev.move.banner ?? "",
+                      accentColor: ev.colorHex,
+                      durationMs: 600,
+                      exactDuration: true,
+                    });
+                  }
                 } else if (ev.event === "active") {
                   sharedVfx.emitDash(ev.x, ev.y, ev.z, ev.dirX, ev.dirZ, cHex);
                   emitBladeSignatureVfx(mvActor);
                   soundEngine.playDash();
                   triggerSpeedLines(320);
+                  if (ev.move.fx.trail === "twin_red_slash") {
+                    const heading = Math.atan2(ev.dirZ, ev.dirX);
+                    for (let sl = 0; sl < 2; sl++) {
+                      const arc = allocSlot(slashPool);
+                      arc.active = true;
+                      arc.mesh.visible = true;
+                      arc.mesh.position.set(ev.x, ev.y + 0.16 + sl * 0.08, ev.z);
+                      arc.mesh.rotation.set(0.38 * (sl === 0 ? 1 : -1), -heading + (sl === 0 ? 0.34 : -0.34), sl === 0 ? 0.25 : -0.25);
+                      arc.mesh.scale.set(1.25, 1.15, 1.0);
+                      (arc.mesh.material as THREE.MeshBasicMaterial).color.setHex(sl === 0 ? cHex : 0xfca5a5);
+                      arc.vx = ev.dirX * 3.5;
+                      arc.vy = 0;
+                      arc.vz = ev.dirZ * 3.5;
+                      arc.life = 0;
+                      arc.maxLife = 0.28;
+                      arc.growRate = 1.6;
+                      arc.baseOpacity = 0.88;
+                    }
+                  }
                 } else if (ev.event === "impact") {
                   shakeIntensity = Math.max(shakeIntensity, reducedFlashRef.current ? 0.04 : 0.13);
                   soundEngine.playClash(1.0);
+                  if (ev.move.fx.impact === "twin_red_slash") {
+                    triggerScreenFlash("rgba(239,68,68,0.85)");
+                    const heading = Math.atan2(ev.dirZ, ev.dirX);
+                    for (let sl = 0; sl < 2; sl++) {
+                      const arc = allocSlot(slashPool);
+                      arc.active = true;
+                      arc.mesh.visible = true;
+                      arc.mesh.position.set(ev.x, ev.y + 0.14 + sl * 0.09, ev.z);
+                      arc.mesh.rotation.set(0.45 * (sl === 0 ? 1 : -1), -heading + (sl === 0 ? 0.42 : -0.42), 0);
+                      arc.mesh.scale.set(1.45, 1.25, 1.0);
+                      (arc.mesh.material as THREE.MeshBasicMaterial).color.setHex(sl === 0 ? cHex : 0xfecaca);
+                      arc.vx = 0;
+                      arc.vy = 0;
+                      arc.vz = 0;
+                      arc.life = 0;
+                      arc.maxLife = 0.30;
+                      arc.growRate = 2.0;
+                      arc.baseOpacity = 0.92;
+                    }
+                  }
                   for (let sp = 0; sp < 14; sp++) {
                     const sSlot = allocSlot(sparkPool);
                     sSlot.active = true;
@@ -3246,6 +3316,38 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                   else p2LastMoveUntil = 0;
                 }
               });
+            }
+
+            if (stepOut.ultCutsceneEvent) {
+              const uEv = stepOut.ultCutsceneEvent;
+              if (uEv.stage === "start") {
+                const uActor = uEv.owner === "p1" ? sim.p1 : sim.p2;
+                const uLayer = getLayerById(uActor.build.layerId);
+                soundEngine.playAwakening();
+                triggerSpeedLines(420);
+                triggerScreenFlash(uEv.move.colorHex);
+                spawnElementalBurst(uActor.x, uActor.y, uActor.z, uActor.build.layerId);
+                announceCutsceneRef.current({
+                  owner: uEv.owner,
+                  badgeLabel: `${uEv.owner === "p1" ? "PLAYER 1" : "ENEMY"} · ULT ART`,
+                  ownerName: uEv.owner === "p1" ? p1NameRef.current : p2NameRef.current,
+                  bladeName: uActor.build.name || uLayer.name,
+                  elementLabel: uLayer.elementLabel ?? uLayer.subtitle,
+                  specialName: uEv.move.name.toUpperCase(),
+                  abilityName: `${uEv.move.cost} SPIRIT`,
+                  abilityDesc: uEv.move.fx.trail.replace(/_/g, " ").toUpperCase(),
+                  image: uEv.move.banner ?? "",
+                  accentColor: uEv.move.colorHex,
+                  durationMs: 1200,
+                  exactDuration: true,
+                  priority: true,
+                  priorityDurationMs: 1200,
+                });
+              } else if (uEv.stage === "end") {
+                rimCyan.color.setHex(0x38bdf8);
+                rimCool.color.setHex(0x94a3b8);
+                summonCircle.update(now * 0.001, 0, 0, 0);
+              }
             }
 
             if (stepOut.blockHits.length > 0) {
@@ -3670,7 +3772,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         rig.syncEnergy(
           now * 0.001,
           rawDt,
-          simFrameDt,
+          ultFrozen ? 0 : simFrameDt,
           rpmNorm,
           speedNorm,
           surgeBoost,
@@ -4831,7 +4933,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       ue5GradePass.dispose();
       renderer.dispose();
     };
-  }, [stadium, p1Build, p2Build]);
+  }, [stadiumKey, p1BuildKey, p2BuildKey]);
 
   const p1Layer = getLayerById(p1Build.layerId);
   const p2Layer = getLayerById(p2Build.layerId);
@@ -4971,6 +5073,11 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                 <img
                   src={cutscene.image}
                   alt={cutscene.bladeName}
+                  onError={(e) => {
+                    if (cutscene.fallbackImage && e.currentTarget.src !== cutscene.fallbackImage) {
+                      e.currentTarget.src = cutscene.fallbackImage;
+                    }
+                  }}
                   className="animate-cutscene-art w-full h-full object-cover"
                 />
               </div>

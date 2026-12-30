@@ -49,6 +49,7 @@ export interface DataMoveRuntime {
   phaseTimer: number;
   cooldownTimer: number;
   hitApplied: boolean;
+  dashStep: number;
   dirX: number;
   dirZ: number;
 }
@@ -74,9 +75,32 @@ export function createInitialDataMoveRuntime(): DataMoveRuntime {
     phaseTimer: 0,
     cooldownTimer: 0,
     hitApplied: false,
+    dashStep: 0,
     dirX: 1,
     dirZ: 0,
   };
+}
+
+/**
+ * Resolve the banner image strictly for THIS blade/move.
+ * If move banner art or layer art is missing, fall back to the blade's own rendered 3D model
+ * (never another blade's art).
+ */
+export function resolveMoveBannerArt(
+  moveBanner?: string | null,
+  layerBanner?: string | null,
+  ownModelPortrait?: string | null
+): string {
+  if (typeof moveBanner === "string") {
+    const trimmed = moveBanner.trim();
+    if (trimmed.length > 0) return trimmed;
+    // Empty string on moveBanner explicitly marks missing banner art -> own 3D model
+    return ownModelPortrait?.trim() || "";
+  }
+  if (typeof layerBanner === "string" && layerBanner.trim().length > 0) {
+    return layerBanner.trim();
+  }
+  return ownModelPortrait?.trim() || "";
 }
 
 export function getDataMove(
@@ -124,6 +148,7 @@ export function tryStartDataMove(
   rt.phase = "windup";
   rt.phaseTimer = move.windup;
   rt.hitApplied = false;
+  rt.dashStep = 0;
   rt.dirX = dx / d;
   rt.dirZ = dz / d;
 
@@ -158,6 +183,7 @@ export function interruptDataMove(
   rt.activeMove = null;
   rt.phaseTimer = 0;
   rt.hitApplied = false;
+  rt.dashStep = 0;
   outEvents.push({
     owner,
     event: "interrupt",
@@ -244,11 +270,18 @@ export function stepDataMove(
       rt.phase = "active";
       rt.phaseTimer = mv.active;
       rt.hitApplied = false;
+      rt.dashStep = 1;
 
       if (mv.motion.kind === "lunge") {
         const lungeSpd = mv.motion.speed * 10.5;
         actor.vx = rt.dirX * lungeSpd;
         actor.vz = rt.dirZ * lungeSpd;
+      } else if (mv.motion.kind === "double_dash") {
+        const dashSpd = mv.motion.speed * 10.2;
+        const px = -rt.dirZ;
+        const pz = rt.dirX;
+        actor.vx = (rt.dirX + px * 0.14) * dashSpd;
+        actor.vz = (rt.dirZ + pz * 0.14) * dashSpd;
       }
 
       outEvents.push({
@@ -267,7 +300,38 @@ export function stepDataMove(
   }
 
   if (rt.phase === "active") {
-    // Active hit-box check (one hit per target per move, on real contact only)
+    // Double-dash second strike trigger at midpoint of active window (re-aim at foe & re-arm hit)
+    if (
+      mv.motion.kind === "double_dash" &&
+      rt.dashStep === 1 &&
+      rt.phaseTimer <= mv.active * 0.5
+    ) {
+      rt.dashStep = 2;
+      rt.hitApplied = false;
+      const dx2 = foe.x - actor.x;
+      const dz2 = foe.z - actor.z;
+      const d2 = Math.hypot(dx2, dz2) || 1;
+      rt.dirX = dx2 / d2;
+      rt.dirZ = dz2 / d2;
+      const px = -rt.dirZ;
+      const pz = rt.dirX;
+      const dashSpd2 = mv.motion.speed * 11.2;
+      actor.vx = (rt.dirX - px * 0.14) * dashSpd2;
+      actor.vz = (rt.dirZ - pz * 0.14) * dashSpd2;
+      outEvents.push({
+        owner,
+        event: "active",
+        move: mv,
+        x: actor.x,
+        y: actor.y,
+        z: actor.z,
+        dirX: rt.dirX,
+        dirZ: rt.dirZ,
+        colorHex: mv.colorHex,
+      });
+    }
+
+    // Active hit-box check (one hit per target per move/dash, on real contact only)
     if (!rt.hitApplied && !foe.ringOut && !foe.bursted && Math.abs(foe.y - actor.y) < 1.2) {
       const hdx = foe.x - actor.x;
       const hdz = foe.z - actor.z;
@@ -321,6 +385,7 @@ export function stepDataMove(
     rt.cooldownTimer = mv.cooldown;
     rt.activeMove = null;
     rt.hitApplied = false;
+    rt.dashStep = 0;
     outEvents.push({
       owner,
       event: "end",

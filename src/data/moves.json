@@ -26,6 +26,33 @@
       },
       "banner": "/assets/cutscenes/cutscene-red-tiger.jpg",
       "colorHex": "#fb7185"
+    },
+    {
+      "id": "tiger_twin_fang",
+      "name": "Twin Fang",
+      "blade": "inferno_drake",
+      "bladeAlias": "red_tiger",
+      "type": "ult",
+      "cost": 100,
+      "cooldown": 8,
+      "windup": 0.25,
+      "active": 0.72,
+      "recover": 0.4,
+      "motion": {
+        "kind": "double_dash",
+        "speed": 1.9
+      },
+      "hit": {
+        "radius": 0.09,
+        "damage": 15,
+        "knockback": 1.35
+      },
+      "fx": {
+        "trail": "twin_red_slash",
+        "impact": "twin_red_slash"
+      },
+      "banner": "/assets/cutscenes/cutscene-red-tiger.jpg",
+      "colorHex": "#ef4444"
     }
   ]
 }
