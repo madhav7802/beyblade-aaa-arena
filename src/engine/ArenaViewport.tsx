@@ -3336,6 +3336,50 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                       mSlot.growRate = 2.0;
                       mSlot.baseOpacity = 0.46;
                     }
+                  } else if (ev.move.fx.trail === "cyan_runes_shards") {
+                    const rw = allocSlot(wavePool);
+                    rw.active = true;
+                    rw.mesh.visible = true;
+                    rw.mesh.position.set(ev.x, ev.y + 0.14, ev.z);
+                    rw.mesh.scale.setScalar(0.9);
+                    (rw.mesh.material as THREE.MeshBasicMaterial).color.setHex(0x22d3ee);
+                    rw.vx = 0;
+                    rw.vy = 0;
+                    rw.vz = 0;
+                    rw.life = 0;
+                    rw.maxLife = 0.36;
+                    rw.growRate = 8.5;
+                    rw.baseOpacity = 0.78;
+                    for (let ci = 0; ci < 5; ci++) {
+                      const ang = (ci / 5) * Math.PI * 2;
+                      const rune = allocSlot(chipPool);
+                      rune.active = true;
+                      rune.mesh.visible = true;
+                      rune.mesh.position.set(ev.x + Math.cos(ang) * 0.55, ev.y + 0.25, ev.z + Math.sin(ang) * 0.55);
+                      rune.mesh.scale.setScalar(1.25);
+                      (rune.mesh.material as THREE.MeshBasicMaterial).color.setHex(ci % 2 === 0 ? 0x22d3ee : 0x67e8f9);
+                      rune.vx = Math.cos(ang) * 3.4;
+                      rune.vy = 2.1;
+                      rune.vz = Math.sin(ang) * 3.4;
+                      rune.life = 0;
+                      rune.maxLife = 0.38;
+                      rune.growRate = 0.2;
+                      rune.baseOpacity = 0.88;
+
+                      const sh = allocSlot(debrisPool);
+                      sh.active = true;
+                      sh.mesh.visible = true;
+                      sh.mesh.position.set(ev.x + Math.cos(ang + 0.3) * 0.35, ev.y + 0.16, ev.z + Math.sin(ang + 0.3) * 0.35);
+                      sh.mesh.scale.setScalar(1.15);
+                      (sh.mesh.material as THREE.MeshBasicMaterial).color.setHex(ci % 2 === 0 ? 0x92400e : 0xd97706);
+                      sh.vx = Math.cos(ang + 0.3) * 4.8;
+                      sh.vy = 2.8;
+                      sh.vz = Math.sin(ang + 0.3) * 4.8;
+                      sh.life = 0;
+                      sh.maxLife = 0.36;
+                      sh.growRate = 0;
+                      sh.baseOpacity = 0.9;
+                    }
                   }
                 } else if (ev.event === "impact") {
                   shakeIntensity = Math.max(shakeIntensity, reducedFlashRef.current ? 0.04 : 0.13);
@@ -3406,6 +3450,37 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                       mSlot.maxLife = 0.40;
                       mSlot.growRate = 1.9;
                       mSlot.baseOpacity = 0.45;
+                    }
+                  } else if (ev.move.fx.impact === "cyan_runes_shards") {
+                    triggerScreenFlash("rgba(34,211,238,0.75)");
+                    const rw = allocSlot(wavePool);
+                    rw.active = true;
+                    rw.mesh.visible = true;
+                    rw.mesh.position.set(ev.x, ev.y + 0.16, ev.z);
+                    rw.mesh.scale.setScalar(1.0);
+                    (rw.mesh.material as THREE.MeshBasicMaterial).color.setHex(0x22d3ee);
+                    rw.vx = 0;
+                    rw.vy = 0;
+                    rw.vz = 0;
+                    rw.life = 0;
+                    rw.maxLife = 0.38;
+                    rw.growRate = 11.0;
+                    rw.baseOpacity = 0.85;
+                    for (let si = 0; si < 6; si++) {
+                      const ang = (si / 6) * Math.PI * 2;
+                      const sh = allocSlot(debrisPool);
+                      sh.active = true;
+                      sh.mesh.visible = true;
+                      sh.mesh.position.set(ev.x, ev.y + 0.18, ev.z);
+                      sh.mesh.scale.setScalar(1.25);
+                      (sh.mesh.material as THREE.MeshBasicMaterial).color.setHex(si % 2 === 0 ? 0x22d3ee : 0xb45309);
+                      sh.vx = Math.cos(ang) * 5.6;
+                      sh.vy = 3.2;
+                      sh.vz = Math.sin(ang) * 5.6;
+                      sh.life = 0;
+                      sh.maxLife = 0.38;
+                      sh.growRate = 0;
+                      sh.baseOpacity = 0.92;
                     }
                   }
                   for (let sp = 0; sp < 14; sp++) {

@@ -353,6 +353,10 @@ export function stepDataMove(
         const res = positionBehindFoeStrike(actor, foe, arenaRadius, 1, mv.motion.speed * 10.6);
         rt.dirX = res.dirX;
         rt.dirZ = res.dirZ;
+      } else if (mv.motion.kind === "stampede") {
+        const rushSpd = mv.motion.speed * 10.4;
+        actor.vx = rt.dirX * rushSpd;
+        actor.vz = rt.dirZ * rushSpd;
       }
 
       outEvents.push({
@@ -455,6 +459,10 @@ export function stepDataMove(
           colorHex: mv.colorHex,
         });
       }
+    } else if (mv.motion.kind === "stampede" && !rt.hitApplied) {
+      const rushSpd = mv.motion.speed * 10.4;
+      actor.vx = rt.dirX * rushSpd;
+      actor.vz = rt.dirZ * rushSpd;
     }
 
     // Active hit-box check (one hit per target per move/dash, on real contact only)
