@@ -3193,6 +3193,61 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               triggerMoveTag(stepOut.jumpTriggered, "AERIAL JUMP", "#38bdf8");
             }
 
+            // Shared data-driven Move Timeline Events (Section 5: fire FX from events, never separate timers)
+            if (stepOut.moveTimelineEvents.length > 0) {
+              stepOut.moveTimelineEvents.forEach((ev) => {
+                const mvActor = ev.owner === "p1" ? sim.p1 : sim.p2;
+                const mvLayer = getLayerById(mvActor.build.layerId);
+                const cHex = parseInt(ev.colorHex.replace("#", ""), 16) || 0xfb7185;
+                if (ev.event === "windup") {
+                  triggerMoveTag(ev.owner, ev.move.name.toUpperCase(), ev.colorHex);
+                  soundEngine.playJump();
+                  announceCutsceneRef.current({
+                    owner: ev.owner,
+                    badgeLabel: `${ev.owner === "p1" ? "PLAYER 1" : "ENEMY"} · SP ART`,
+                    ownerName: ev.owner === "p1" ? p1NameRef.current : p2NameRef.current,
+                    bladeName: mvActor.build.name || mvLayer.name,
+                    elementLabel: mvLayer.elementLabel ?? mvLayer.subtitle,
+                    specialName: ev.move.name.toUpperCase(),
+                    abilityName: `${ev.move.cost} SP`,
+                    abilityDesc: ev.move.motion.kind.toUpperCase(),
+                    image: ev.move.banner || mvLayer.cutsceneImage,
+                    accentColor: ev.colorHex,
+                    durationMs: 600,
+                  });
+                } else if (ev.event === "active") {
+                  sharedVfx.emitDash(ev.x, ev.y, ev.z, ev.dirX, ev.dirZ, cHex);
+                  emitBladeSignatureVfx(mvActor);
+                  soundEngine.playDash();
+                  triggerSpeedLines(320);
+                } else if (ev.event === "impact") {
+                  shakeIntensity = Math.max(shakeIntensity, reducedFlashRef.current ? 0.04 : 0.13);
+                  soundEngine.playClash(1.0);
+                  for (let sp = 0; sp < 14; sp++) {
+                    const sSlot = allocSlot(sparkPool);
+                    sSlot.active = true;
+                    sSlot.mesh.visible = true;
+                    const ang = Math.atan2(ev.dirZ, ev.dirX) + (Math.random() - 0.5) * 1.4;
+                    const spd = 7.5 + (sp % 3) * 2.4;
+                    sSlot.mesh.position.set(ev.x, ev.y, ev.z);
+                    sSlot.mesh.rotation.set(0, -ang, 0);
+                    sSlot.mesh.scale.setScalar(0.95);
+                    (sSlot.mesh.material as THREE.MeshBasicMaterial).color.setHex(sp % 2 === 0 ? cHex : 0xfbbf24);
+                    sSlot.vx = Math.cos(ang) * spd;
+                    sSlot.vy = 3.0 + (sp % 3) * 0.9;
+                    sSlot.vz = Math.sin(ang) * spd;
+                    sSlot.life = 0;
+                    sSlot.maxLife = 0.30;
+                    sSlot.growRate = 0;
+                    sSlot.baseOpacity = 0.85;
+                  }
+                } else if (ev.event === "interrupt") {
+                  if (ev.owner === "p1") p1LastMoveUntil = 0;
+                  else p2LastMoveUntil = 0;
+                }
+              });
+            }
+
             if (stepOut.blockHits.length > 0) {
               stepOut.blockHits.forEach((bh) => {
                 const vis = builtStadium.mapBlocks[bh.index];
@@ -4540,10 +4595,20 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
           touchDashBtnRef.current.dataset.ready = canDash ? "true" : "false";
         }
         if (touchSpBtnRef.current) {
+          const dm = sim.p1.dataMove;
+          const spSpecActive = dm.activeMove !== null || dm.phase !== "ready";
+          const hasDataCatalogSp = sim.p1.build.layerId === "inferno_drake";
           const canState = sim.p1.state === "idle" || sim.p1.state === "recover";
-          const spReady = (canState && sim.p1.comboArtCooldown <= 0) || sim.p1.targetLockWindowTimer > 0 || sim.p1.counterLockWindowTimer > 0 || sim.p1.freeCounterTimer > 0;
-          touchSpBtnRef.current.disabled = !spReady;
-          touchSpBtnRef.current.dataset.ready = sim.p1.targetLockWindowTimer > 0 || sim.p1.counterLockWindowTimer > 0 ? "sweet" : spReady ? "true" : "false";
+          const spReady = hasDataCatalogSp
+            ? dm.phase === "ready" && dm.cooldownTimer <= 0 && sim.p1.spirit >= 40
+            : (canState && sim.p1.comboArtCooldown <= 0) || sim.p1.targetLockWindowTimer > 0 || sim.p1.counterLockWindowTimer > 0 || sim.p1.freeCounterTimer > 0;
+          touchSpBtnRef.current.disabled = !spReady && !spSpecActive;
+          touchSpBtnRef.current.dataset.ready =
+            sim.p1.targetLockWindowTimer > 0 || sim.p1.counterLockWindowTimer > 0
+              ? "sweet"
+              : spReady
+              ? "true"
+              : "false";
         }
         if (touchUltBtnRef.current) {
           const ultReady = sim.p1.state === "idle" && p1Eng >= 100;

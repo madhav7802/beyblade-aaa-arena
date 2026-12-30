@@ -27,6 +27,16 @@ import {
 import { BATTLE_CONFIG } from "@/engine/battleConfig";
 import { ClashState, resolveClash, updateTilt } from "@/engine/clash.mjs";
 import { LoadedArenaRail, loadArenaMap } from "@/engine/mapLoader";
+import {
+  createInitialDataMoveRuntime,
+  DataMoveRuntime,
+  DataMoveTimelineEvent,
+  getDataMove,
+  getDataMoveSteeringScale,
+  interruptDataMove,
+  stepDataMove,
+  tryStartDataMove,
+} from "@/engine/moveEngine";
 
 export type { ActionDirectionVariant, MovementPatternType, TopActionState, TopActionType };
 
@@ -206,6 +216,7 @@ export interface BladeState {
   attachedRailDeg: number;
   railReleaseCooldown: number;
   railSpeedStored: number;
+  dataMove: DataMoveRuntime;
 
   ringOut: boolean;
   bursted: boolean;
@@ -458,6 +469,7 @@ export function createInitialSimulation(
       attachedRailDeg: 0,
       railReleaseCooldown: 0,
       railSpeedStored: 0,
+      dataMove: createInitialDataMoveRuntime(),
       ringOut: false,
       bursted: false,
       aiAnglePhase: id === "p1" ? 0 : Math.PI,
@@ -793,6 +805,7 @@ export function stepSimulation(
   meteorImpacts: MeteorImpactEvent[];
   targetLockEvent: TargetLockEvent | null;
   blockHits: BlockHitEvent[];
+  moveTimelineEvents: DataMoveTimelineEvent[];
 } {
   const clashes: ClashEvent[] = [];
   const triangleCounters: TriangleCounterEvent[] = [];
@@ -801,6 +814,7 @@ export function stepSimulation(
   const turnEvents: TurnStreakEvent[] = [];
   const meteorImpacts: MeteorImpactEvent[] = [];
   const blockHits: BlockHitEvent[] = [];
+  const moveTimelineEvents: DataMoveTimelineEvent[] = [];
   let specialTriggered: "p1" | "p2" | null = null;
   const specialsTriggered: ("p1" | "p2")[] = [];
   let dashTriggered: "p1" | "p2" | null = null;
@@ -823,6 +837,7 @@ export function stepSimulation(
       meteorImpacts,
       targetLockEvent,
       blockHits,
+      moveTimelineEvents,
     };
   }
 
@@ -847,6 +862,7 @@ export function stepSimulation(
       meteorImpacts,
       targetLockEvent,
       blockHits,
+      moveTimelineEvents,
     };
   }
 
@@ -1030,18 +1046,24 @@ export function stepSimulation(
         dashTriggered = b.id;
         comboHandled = true;
         comboTriggered = { owner: b.id, kind: "meteor_strike", moveName: chosenMove.name, shortEffect: chosenMove.shortEffect, colorHex: activeLayer.emissiveColor };
-      } else if (input.comboMove === "signature_art" && b.comboArtCooldown <= 0 && (b.state === "idle" || b.state === "recover")) {
-        const art = activeCfg.signatureArt;
-        b.comboArtCooldown = 3.0;
-        b.spirit = Math.min(100, b.spirit + 10 * b.stats.ultimateChargeRate);
-        b.state = "windup";
-        b.stateTimer = art.windupSec;
-        b.activeAction = "signature_art";
-        b.actionVariant = "neutral";
-        b.actionApplied = false;
-        b.specialFreezeConsumed = false;
-        comboHandled = true;
-        comboTriggered = { owner: b.id, kind: "signature_art", moveName: chosenMove.name, shortEffect: chosenMove.shortEffect, colorHex: activeLayer.emissiveColor };
+      } else if (input.comboMove === "signature_art") {
+        const dataSp = getDataMove(b.build.layerId, "sp");
+        if (dataSp) {
+          tryStartDataMove(b.id, b.dataMove, dataSp, b, foe, moveTimelineEvents);
+          comboHandled = true;
+        } else if (b.comboArtCooldown <= 0 && (b.state === "idle" || b.state === "recover")) {
+          const art = activeCfg.signatureArt;
+          b.comboArtCooldown = 3.0;
+          b.spirit = Math.min(100, b.spirit + 10 * b.stats.ultimateChargeRate);
+          b.state = "windup";
+          b.stateTimer = art.windupSec;
+          b.activeAction = "signature_art";
+          b.actionVariant = "neutral";
+          b.actionApplied = false;
+          b.specialFreezeConsumed = false;
+          comboHandled = true;
+          comboTriggered = { owner: b.id, kind: "signature_art", moveName: chosenMove.name, shortEffect: chosenMove.shortEffect, colorHex: activeLayer.emissiveColor };
+        }
       } else if ((input.comboMove === "aerial_intercept" || input.comboMove === "target_lock_finisher") && b.comboArtCooldown <= 0) {
         if (input.comboMove === "aerial_intercept" && b.targetLockWindowTimer <= 0) {
           b.targetLockWindowTimer = 0.90;
@@ -1474,6 +1496,7 @@ export function stepSimulation(
         const velDotDir = b.vx * dirX + b.vz * dirZ;
         const counterTurnBoost = velDotDir < 0 ? 1.28 : 1.0;
         const patternScale = b.patternTimer > 0 ? 0.65 : 1.0;
+        const moveSteerScale = getDataMoveSteeringScale(b.dataMove);
         const steerForce =
           (input.sharpControl ? 23.0 : 18.0) *
           (0.65 + (b.stats.orbitalGrip / 1.5) * 0.55) *
@@ -1481,7 +1504,8 @@ export function stepSimulation(
           counterTurnBoost *
           (onFloor ? 1.0 : 0.55) *
           recoverScale *
-          patternScale;
+          patternScale *
+          moveSteerScale;
         b.vx += dirX * inputMag * steerForce * dt;
         b.vz += dirZ * inputMag * steerForce * dt;
       }
@@ -1515,7 +1539,38 @@ export function stepSimulation(
       b.vz *= Math.max(0.1, 1 - drag * dt);
     }
 
-    const maxLinearSpeed = isAwakened ? activeCfg.awakening.maxLinearSpeed : 16.5;
+    // Step data-driven Special Move engine (windup -> active -> recover -> cooldown + non-stacking 80ms hit-stop)
+    stepDataMove(
+      b.id,
+      b.dataMove,
+      dt,
+      sim.stadium.dishRadius,
+      b,
+      foe,
+      ({ move }) => {
+        if (!options?.unlimitedPractice) {
+          foe.burstHp = Math.max(0, foe.burstHp - move.hit.damage);
+          foe.rpm = Math.max(0, foe.rpm - move.hit.damage * 8);
+          if (foe.burstHp <= 0) {
+            foe.bursted = true;
+            foe.vy = 5.4;
+          }
+        }
+        // Section 5: Never stack two hit-stops
+        if (sim.hitStopTimer <= 0) {
+          sim.hitStopTimer = BATTLE_CONFIG.heavyHit.hitStopSec;
+        }
+      },
+      moveTimelineEvents
+    );
+
+    const activeDataMove = b.dataMove.activeMove;
+    const maxLinearSpeed =
+      activeDataMove && (b.dataMove.phase === "windup" || b.dataMove.phase === "active")
+        ? Math.max(isAwakened ? activeCfg.awakening.maxLinearSpeed : 16.5, activeDataMove.motion.speed * 11.2)
+        : isAwakened
+        ? activeCfg.awakening.maxLinearSpeed
+        : 16.5;
     if (speed > maxLinearSpeed && b.attachedRailIdx === null) {
       b.vx = (b.vx / speed) * maxLinearSpeed;
       b.vz = (b.vz / speed) * maxLinearSpeed;
@@ -2278,6 +2333,8 @@ export function stepSimulation(
         finishType = b1.bursted || b2.bursted ? "BURST_FINISH" : b1.ringOut || b2.ringOut ? "RING_OUT" : "SPIN_FINISH";
       }
       sim.finished = true;
+      interruptDataMove("p1", b1.dataMove, b1, moveTimelineEvents);
+      interruptDataMove("p2", b2.dataMove, b2, moveTimelineEvents);
       sim.result = {
         winner,
         finishType,
@@ -2307,5 +2364,6 @@ export function stepSimulation(
     meteorImpacts,
     targetLockEvent,
     blockHits,
+    moveTimelineEvents,
   };
 }
