@@ -173,6 +173,7 @@ export interface BladeState {
   bufferedAction: "dash" | "guard" | "feint" | "special" | null;
   bufferedBackHeld: boolean;
   bufferedTimer: number;
+  spBufferedTimer: number;
   spirit: number;
   specialBuffTimer: number;
   specialFreezeConsumed: boolean;
@@ -431,6 +432,7 @@ export function createInitialSimulation(
       bufferedAction: null,
       bufferedBackHeld: false,
       bufferedTimer: 0,
+      spBufferedTimer: 0,
       spirit: 45,
       specialBuffTimer: 0,
       specialFreezeConsumed: false,
@@ -960,6 +962,9 @@ export function stepSimulation(
         b.bufferedBackHeld = false;
       }
     }
+    if (b.spBufferedTimer > 0) {
+      b.spBufferedTimer = Math.max(0, b.spBufferedTimer - dt);
+    }
 
     // 0. Responsive 360° Dodge (X + Arrow or Double-Tap Arrow + 0.18s input buffer!)
     if (input.dodgeDir && (input.dodgeDir.x !== 0 || input.dodgeDir.z !== 0)) {
@@ -1082,23 +1087,8 @@ export function stepSimulation(
         comboHandled = true;
         comboTriggered = { owner: b.id, kind: "meteor_strike", moveName: chosenMove.name, shortEffect: chosenMove.shortEffect, colorHex: activeLayer.emissiveColor };
       } else if (input.comboMove === "signature_art") {
-        const dataSp = getDataMove(b.build.layerId, "sp");
-        if (dataSp) {
-          tryStartDataMove(b.id, b.dataMove, dataSp, b, foe, moveTimelineEvents);
-          comboHandled = true;
-        } else if (b.comboArtCooldown <= 0 && (b.state === "idle" || b.state === "recover")) {
-          const art = activeCfg.signatureArt;
-          b.comboArtCooldown = 3.0;
-          b.spirit = Math.min(100, b.spirit + 10 * b.stats.ultimateChargeRate);
-          b.state = "windup";
-          b.stateTimer = art.windupSec;
-          b.activeAction = "signature_art";
-          b.actionVariant = "neutral";
-          b.actionApplied = false;
-          b.specialFreezeConsumed = false;
-          comboHandled = true;
-          comboTriggered = { owner: b.id, kind: "signature_art", moveName: chosenMove.name, shortEffect: chosenMove.shortEffect, colorHex: activeLayer.emissiveColor };
-        }
+        // Remember an SP press for 0.15s if pressed early before ready/cooldown clears
+        b.spBufferedTimer = 0.15;
       } else if ((input.comboMove === "aerial_intercept" || input.comboMove === "target_lock_finisher") && b.comboArtCooldown <= 0) {
         if (input.comboMove === "aerial_intercept" && b.targetLockWindowTimer <= 0) {
           b.targetLockWindowTimer = 0.90;
@@ -1168,6 +1158,32 @@ export function stepSimulation(
           shortEffect: "Parry Counter Strike · High DMG!",
           colorHex: "#38bdf8",
         };
+      }
+    }
+
+    // Drain 0.15s early SP input buffer seamlessly
+    if (b.spBufferedTimer > 0 && b.state !== "stunned") {
+      const dataSp = getDataMove(b.build.layerId, "sp");
+      if (dataSp) {
+        if (tryStartDataMove(b.id, b.dataMove, dataSp, b, foe, moveTimelineEvents)) {
+          b.spBufferedTimer = 0;
+          comboHandled = true;
+        }
+      } else if (b.comboArtCooldown <= 0 && (b.state === "idle" || b.state === "recover")) {
+        const moves = getBladeMoveSet(b.build.layerId);
+        const chosenMove = moves.find((m) => m.kind === "signature_art") ?? moves[0];
+        const art = activeCfg.signatureArt;
+        b.spBufferedTimer = 0;
+        b.comboArtCooldown = 3.0;
+        b.spirit = Math.min(100, b.spirit + 10 * b.stats.ultimateChargeRate);
+        b.state = "windup";
+        b.stateTimer = art.windupSec;
+        b.activeAction = "signature_art";
+        b.actionVariant = "neutral";
+        b.actionApplied = false;
+        b.specialFreezeConsumed = false;
+        comboHandled = true;
+        comboTriggered = { owner: b.id, kind: "signature_art", moveName: chosenMove.name, shortEffect: chosenMove.shortEffect, colorHex: activeLayer.emissiveColor };
       }
     }
 

@@ -4,6 +4,8 @@
  * steer, dash, special, ult, confirm, flipSpin, pause (+ lossless existing guard/feint/jump/dodge/arts).
  */
 
+import type { ControlBindings, ControlSettings } from "@/types/game";
+
 export type InputMode = "keyboard" | "touch";
 
 export type UnifiedAction =
@@ -13,6 +15,46 @@ export type UnifiedAction =
   | "confirm"
   | "flipSpin"
   | "pause";
+
+export const DEFAULT_CONTROL_SETTINGS: ControlSettings = {
+  classicControls: false,
+  buttonSize: 1.0,
+  leftHanded: false,
+  bindings: {
+    dash: "Space",
+    special: "KeyQ",
+    ult: "KeyE",
+    flipSpin: "KeyF",
+    pause: "Escape",
+  },
+};
+
+export function normalizeControlSettings(raw?: Partial<ControlSettings> | null): ControlSettings {
+  const bindings: ControlBindings = {
+    dash: raw?.bindings?.dash || DEFAULT_CONTROL_SETTINGS.bindings.dash,
+    special: raw?.bindings?.special || DEFAULT_CONTROL_SETTINGS.bindings.special,
+    ult: raw?.bindings?.ult || DEFAULT_CONTROL_SETTINGS.bindings.ult,
+    flipSpin: raw?.bindings?.flipSpin || DEFAULT_CONTROL_SETTINGS.bindings.flipSpin,
+    pause: raw?.bindings?.pause || DEFAULT_CONTROL_SETTINGS.bindings.pause,
+  };
+  const sz = typeof raw?.buttonSize === "number" ? Math.max(0.85, Math.min(1.3, raw.buttonSize)) : 1.0;
+  return {
+    classicControls: Boolean(raw?.classicControls),
+    buttonSize: sz,
+    leftHanded: Boolean(raw?.leftHanded),
+    bindings,
+  };
+}
+
+export function formatKeyCodeLabel(code: string): string {
+  if (code === "Space") return "SPACE";
+  if (code === "Escape") return "ESC";
+  if (code === "Enter") return "ENTER";
+  if (code === "ShiftLeft" || code === "ShiftRight") return "SHIFT";
+  if (code.startsWith("Key")) return code.slice(3);
+  if (code.startsWith("Digit")) return code.slice(5);
+  return code.toUpperCase();
+}
 
 export interface SteerVector {
   x: number;
@@ -38,8 +80,9 @@ const SCROLL_BLOCK_KEYS = new Set([
   "PageDown",
 ]);
 
-export function shouldBlockPageScroll(e: KeyboardEvent): boolean {
-  if (!SCROLL_BLOCK_KEYS.has(e.code)) return false;
+export function shouldBlockPageScroll(e: KeyboardEvent, extraCodes?: string[]): boolean {
+  const blocked = SCROLL_BLOCK_KEYS.has(e.code) || (extraCodes ? extraCodes.includes(e.code) : false);
+  if (!blocked) return false;
   const tag = (e.target as HTMLElement | null)?.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
     // Allow Left/Right inside sliders; block Space/Up/Down page scroll everywhere in arena
@@ -71,7 +114,7 @@ export class UnifiedInputState {
   private onJoyVisualCb?: (state: JoystickVisualState) => void;
 
   public readonly maxJoyRadius = 46;
-  public readonly deadzone = 0.12;
+  public readonly deadzone = 0.10;
 
   constructor(
     onModeChange?: (mode: InputMode) => void,

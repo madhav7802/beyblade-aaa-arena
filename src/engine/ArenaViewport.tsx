@@ -10,11 +10,14 @@ import { createArenaLightProbe, getCyberEnvironment } from "@/engine/ArenaEnviro
 import {
   BladeBuild,
   ComboMoveKind,
+  ControlBindings,
+  ControlSettings,
   LaunchParams,
   MatchResultSummary,
   StadiumConfig,
   UpgradeLevels,
 } from "@/types/game";
+import { loadControlSettings, saveControlSettings } from "@/store/gameState";
 import { getBladeCombatConfig, getBladeMoveSet, getLayerById } from "@/data/partsCatalog";
 import {
   ArenaSimulation,
@@ -36,14 +39,16 @@ import { createBattleVFX } from "@/engine/battle-vfx.mjs";
 import { BATTLE_CONFIG } from "@/engine/battleConfig";
 import { getDataMove, resolveMoveBannerArt } from "@/engine/moveEngine";
 import {
+  DEFAULT_CONTROL_SETTINGS,
   InputMode,
   JoystickVisualState,
   UnifiedInputState,
   detectInitialInputMode,
+  formatKeyCodeLabel,
   shouldBlockPageScroll,
 } from "@/engine/inputLayer";
 import { soundEngine } from "@/audio/SoundEngine";
-import { Camera, Flame, Pause, Play, RotateCcw, Shield, Sparkles, Trophy, Zap } from "lucide-react";
+import { Camera, Flame, Pause, Play, RotateCcw, Settings, Shield, Sparkles, Trophy, Zap } from "lucide-react";
 
 export type CameraMode = "action" | "worm" | "top" | "orbit";
 export type QualityPreset = "low" | "medium" | "high";
@@ -221,6 +226,48 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
   const touchDashBtnRef = useRef<HTMLButtonElement | null>(null);
   const touchSpBtnRef = useRef<HTMLButtonElement | null>(null);
   const touchUltBtnRef = useRef<HTMLButtonElement | null>(null);
+  const touchDashLabelRef = useRef<HTMLSpanElement | null>(null);
+  const touchDashFillRef = useRef<HTMLDivElement | null>(null);
+  const touchDashRingRef = useRef<SVGCircleElement | null>(null);
+  const touchSpFillRef = useRef<HTMLDivElement | null>(null);
+  const touchSpRingRef = useRef<SVGCircleElement | null>(null);
+  const touchUltFillRef = useRef<HTMLDivElement | null>(null);
+  const touchUltRingRef = useRef<SVGCircleElement | null>(null);
+  const modernDashBtnRef = useRef<HTMLButtonElement | null>(null);
+  const modernDashLabelRef = useRef<HTMLSpanElement | null>(null);
+  const modernSpBtnRef = useRef<HTMLButtonElement | null>(null);
+  const modernSpFillRef = useRef<HTMLDivElement | null>(null);
+  const modernUltBtnRef = useRef<HTMLButtonElement | null>(null);
+  const modernUltFillRef = useRef<HTMLDivElement | null>(null);
+  const [controlSettings, setControlSettings] = useState<ControlSettings>(() => loadControlSettings());
+  const controlSettingsRef = useRef<ControlSettings>(controlSettings);
+  controlSettingsRef.current = controlSettings;
+  const [showControlsModal, setShowControlsModal] = useState<boolean>(false);
+  const showControlsModalRef = useRef<boolean>(false);
+  showControlsModalRef.current = showControlsModal;
+  const [listeningBindKey, setListeningBindKey] = useState<keyof ControlBindings | null>(null);
+  const updateControlSettings = (updater: (prev: ControlSettings) => ControlSettings) => {
+    setControlSettings((prev) => {
+      const next = saveControlSettings(updater(prev));
+      controlSettingsRef.current = next;
+      return next;
+    });
+  };
+  useEffect(() => {
+    if (!listeningBindKey) return;
+    const onCapture = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.code === "Unidentified") return;
+      updateControlSettings((prev) => ({
+        ...prev,
+        bindings: { ...prev.bindings, [listeningBindKey]: e.code },
+      }));
+      setListeningBindKey(null);
+    };
+    window.addEventListener("keydown", onCapture, { capture: true });
+    return () => window.removeEventListener("keydown", onCapture, { capture: true });
+  }, [listeningBindKey]);
   const flipSpinLastMsRef = useRef<number>(-10000);
   const triggerFlipSpinRef = useRef<() => void>(() => {});
   const togglePauseRef = useRef<() => void>(() => {});
@@ -2198,40 +2245,54 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (shouldBlockPageScroll(e)) {
+      const ctrl = controlSettingsRef.current;
+      const binds = ctrl.bindings;
+      if (
+        shouldBlockPageScroll(e, [
+          binds.dash,
+          binds.special,
+          binds.ult,
+          binds.flipSpin,
+          binds.pause,
+        ])
+      ) {
         e.preventDefault();
       }
+      if (showControlsModalRef.current) return;
       inputLayer.setMode("keyboard");
       keys.add(e.code);
       const allowWasd = p2ModeRef.current !== "local_p2";
 
       if (phaseRef.current === "prelaunch" && !e.repeat) {
-        if (e.code === "Space" || e.code === "Enter") {
+        if (
+          (!ctrl.classicControls && (e.code === binds.dash || e.code === "Enter")) ||
+          (ctrl.classicControls && (e.code === "Space" || e.code === "Enter"))
+        ) {
           const el = e.target as HTMLElement | null;
           const tag = el?.tagName;
           const isRangeInput = tag === "INPUT" && (el as HTMLInputElement).type === "range";
           const isTextEntry = (tag === "INPUT" && !isRangeInput) || tag === "TEXTAREA" || tag === "SELECT";
-          if (!isTextEntry && (e.code === "Space" || tag !== "BUTTON")) {
+          if (!isTextEntry && (e.code === "Space" || e.code === binds.dash || tag !== "BUTTON")) {
             e.preventDefault();
             triggerConfirmRef.current();
           }
           return;
         }
-        if (e.code === "KeyK") {
+        if ((!ctrl.classicControls && e.code === binds.flipSpin) || (ctrl.classicControls && e.code === "KeyK")) {
           e.preventDefault();
           triggerFlipSpinRef.current();
           return;
         }
       }
 
-      if (phaseRef.current === "countdown" && !e.repeat && e.code === "Escape") {
+      if (phaseRef.current === "countdown" && !e.repeat && (e.code === binds.pause || e.code === "Escape")) {
         e.preventDefault();
         togglePauseRef.current();
         return;
       }
 
       if (phaseRef.current === "battling" && !e.repeat) {
-        if (e.code === "Escape") {
+        if ((!ctrl.classicControls && e.code === binds.pause) || e.code === "Escape") {
           e.preventDefault();
           if (awakenSeq && awakenSeq.active && hasViewedAwakeningRef.current) {
             skipAwakeningRef.current?.();
@@ -2242,6 +2303,30 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         }
 
         if (pausedRef.current) return;
+
+        // Modern Easy Controls layout (1 unified action layer)
+        if (!ctrl.classicControls) {
+          if (e.code === binds.dash) {
+            e.preventDefault();
+            triggerConfirmRef.current();
+            return;
+          }
+          if (e.code === binds.special) {
+            e.preventDefault();
+            triggerUnifiedSpecialRef.current();
+            return;
+          }
+          if (e.code === binds.ult) {
+            e.preventDefault();
+            triggerManualSpecial("p1");
+            return;
+          }
+          if (e.code === binds.flipSpin) {
+            e.preventDefault();
+            triggerFlipSpinRef.current();
+            return;
+          }
+        }
 
         const nowMs = performance.now();
         const tapAxes = getTapAxes(e.code, allowWasd);
@@ -2432,6 +2517,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("blur", onWindowBlur);
+    window.addEventListener("pagehide", onWindowBlur);
+    window.addEventListener("pointercancel", onWindowBlur);
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("pointerdown", onGlobalPointerOrTouch, { capture: true, passive: true });
     window.addEventListener("touchstart", onGlobalPointerOrTouch, { capture: true, passive: true });
@@ -2448,11 +2535,14 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         const rect = (container ?? renderer.domElement).getBoundingClientRect();
         const localX = e.clientX - rect.left;
         const localY = e.clientY - rect.top;
-        // Floating left-half joystick (allow countdown pre-grip + pointer capture + double-tap 360° Dodge!)
+        const inStickHalf = controlSettingsRef.current.leftHanded
+          ? localX >= rect.width * 0.48
+          : localX <= rect.width * 0.52;
+        // Floating half-screen joystick (mirrors right-half when Left-Handed is enabled)
         if (
           (phaseRef.current === "battling" || phaseRef.current === "countdown") &&
           !pausedRef.current &&
-          localX <= rect.width * 0.56 &&
+          inStickHalf &&
           inputLayer.joyPointerId === null
         ) {
           const nowTouchMs = performance.now();
@@ -4935,27 +5025,81 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               ? `${Math.min(100, (sim.p1.specialBuffTimer / 5.5) * 100).toFixed(0)}%`
               : `${p1Eng}%`;
         }
+        const strikeWindow =
+          sim.p1.targetLockWindowTimer > 0 ||
+          sim.p1.counterLockWindowTimer > 0 ||
+          sim.p1.freeCounterTimer > 0 ||
+          Boolean(clashCine && clashCine.active);
+        const canDash = (sim.p1.state === "idle" || sim.p1.state === "recover") && (p1Eng >= 25 || sim.p1.freeCounterTimer > 0);
+        const dashPct = strikeWindow ? 100 : Math.min(100, (p1Eng / 25) * 100);
+        const RING_CIRC = 150.8;
+
+        const dm = sim.p1.dataMove;
+        const dataSpSpec = getDataMove(sim.p1.build.layerId, "sp");
+        const spSpecActive = dm.activeMove !== null || dm.phase !== "ready";
+        const canState = sim.p1.state === "idle" || sim.p1.state === "recover";
+        const spCost = dataSpSpec ? dataSpSpec.cost : 40;
+        const spCdRemain = dataSpSpec ? dm.cooldowns.sp : Math.max(0, sim.p1.comboArtCooldown);
+        const spCdMax = dataSpSpec ? dataSpSpec.cooldown : 3.0;
+        const spReady = dataSpSpec
+          ? (dm.phase === "ready" || dm.phase === "cooldown") &&
+            dm.cooldowns.sp <= 0 &&
+            sim.p1.spirit >= spCost
+          : (canState && sim.p1.comboArtCooldown <= 0) || strikeWindow;
+        const spFillPct =
+          spCdRemain > 0
+            ? Math.max(0, Math.min(100, (1 - spCdRemain / Math.max(0.1, spCdMax)) * 100))
+            : Math.min(100, (sim.p1.spirit / spCost) * 100);
+        const ultReady = sim.p1.state === "idle" && p1Eng >= 100 && !sim.ultCutscene;
+
         if (p1DashBtnRef.current) {
-          const canDash = (sim.p1.state === "idle" || sim.p1.state === "recover") && (p1Eng >= 25 || sim.p1.freeCounterTimer > 0);
           p1DashBtnRef.current.disabled = !canDash;
           p1DashBtnRef.current.dataset.ready = canDash ? "true" : "false";
         }
+        if (modernDashBtnRef.current) {
+          modernDashBtnRef.current.dataset.ready = strikeWindow ? "strike" : canDash ? "true" : "false";
+        }
+        if (modernDashLabelRef.current) {
+          modernDashLabelRef.current.textContent = strikeWindow ? "STRIKE" : "DASH";
+        }
+        if (modernSpBtnRef.current) {
+          modernSpBtnRef.current.dataset.ready = strikeWindow ? "sweet" : spReady ? "true" : "false";
+        }
+        if (modernSpFillRef.current) {
+          modernSpFillRef.current.style.width = `${spFillPct.toFixed(0)}%`;
+        }
+        if (modernUltBtnRef.current) {
+          modernUltBtnRef.current.disabled = !ultReady;
+          modernUltBtnRef.current.dataset.ready = ultReady ? "true" : "false";
+        }
+        if (modernUltFillRef.current) {
+          modernUltFillRef.current.style.width = `${p1Eng}%`;
+        }
+
         if (touchDashBtnRef.current) {
-          const canDash = (sim.p1.state === "idle" || sim.p1.state === "recover") && (p1Eng >= 25 || sim.p1.freeCounterTimer > 0);
-          touchDashBtnRef.current.disabled = !canDash;
-          touchDashBtnRef.current.dataset.ready = canDash ? "true" : "false";
+          if (controlSettingsRef.current.classicControls) {
+            touchDashBtnRef.current.disabled = !canDash;
+          } else {
+            // Keep enabled in Modern mode so 0.15s early Dash presses buffer cleanly
+            touchDashBtnRef.current.disabled = false;
+          }
+          touchDashBtnRef.current.dataset.ready = strikeWindow ? "strike" : canDash ? "true" : "false";
+        }
+        if (touchDashLabelRef.current) {
+          touchDashLabelRef.current.textContent = strikeWindow ? "STRIKE" : "DASH";
+        }
+        if (touchDashFillRef.current) {
+          touchDashFillRef.current.style.height = `${dashPct.toFixed(0)}%`;
+        }
+        if (touchDashRingRef.current) {
+          touchDashRingRef.current.style.strokeDashoffset = `${(RING_CIRC * (1 - dashPct / 100)).toFixed(1)}`;
         }
         if (touchSpBtnRef.current) {
-          const dm = sim.p1.dataMove;
-          const spSpecActive = dm.activeMove !== null || dm.phase !== "ready";
-          const dataSpSpec = getDataMove(sim.p1.build.layerId, "sp");
-          const canState = sim.p1.state === "idle" || sim.p1.state === "recover";
-          const spReady = dataSpSpec
-            ? (dm.phase === "ready" || dm.phase === "cooldown") &&
-              dm.cooldowns.sp <= 0 &&
-              sim.p1.spirit >= dataSpSpec.cost
-            : (canState && sim.p1.comboArtCooldown <= 0) || sim.p1.targetLockWindowTimer > 0 || sim.p1.counterLockWindowTimer > 0 || sim.p1.freeCounterTimer > 0;
-          touchSpBtnRef.current.disabled = !spReady && !spSpecActive;
+          if (controlSettingsRef.current.classicControls) {
+            touchSpBtnRef.current.disabled = !spReady && !spSpecActive;
+          } else {
+            touchSpBtnRef.current.disabled = false;
+          }
           touchSpBtnRef.current.dataset.ready =
             sim.p1.targetLockWindowTimer > 0 || sim.p1.counterLockWindowTimer > 0
               ? "sweet"
@@ -4963,10 +5107,21 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               ? "true"
               : "false";
         }
+        if (touchSpFillRef.current) {
+          touchSpFillRef.current.style.height = `${spFillPct.toFixed(0)}%`;
+        }
+        if (touchSpRingRef.current) {
+          touchSpRingRef.current.style.strokeDashoffset = `${(RING_CIRC * (1 - spFillPct / 100)).toFixed(1)}`;
+        }
         if (touchUltBtnRef.current) {
-          const ultReady = sim.p1.state === "idle" && p1Eng >= 100;
           touchUltBtnRef.current.disabled = !ultReady;
           touchUltBtnRef.current.dataset.ready = ultReady ? "true" : "false";
+        }
+        if (touchUltFillRef.current) {
+          touchUltFillRef.current.style.height = `${p1Eng}%`;
+        }
+        if (touchUltRingRef.current) {
+          touchUltRingRef.current.style.strokeDashoffset = `${(RING_CIRC * (1 - p1Eng / 100)).toFixed(1)}`;
         }
         if (p1LockBtnRef.current) {
           const isLockOpen = sim.p1.targetLockWindowTimer > 0;
@@ -5127,6 +5282,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onWindowBlur);
+      window.removeEventListener("pagehide", onWindowBlur);
+      window.removeEventListener("pointercancel", onWindowBlur);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("pointerdown", onGlobalPointerOrTouch, { capture: true });
       window.removeEventListener("touchstart", onGlobalPointerOrTouch, { capture: true });
@@ -5196,7 +5353,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       className={
         fullScreen
           ? "sb-safe-arena relative w-full h-screen overflow-hidden bg-[color:var(--sb-navy-deep)] select-none"
-          : "sb-safe-arena relative w-full h-[570px] lg:h-[640px] rounded-2xl overflow-hidden border border-cyan-500/25 bg-[color:var(--sb-navy-deep)] shadow-[0_0_40px_rgba(0,0,0,0.7)] select-none"
+          : "sb-safe-arena relative w-full h-[min(570px,calc(100dvh-16px))] lg:h-[640px] rounded-2xl overflow-hidden border border-cyan-500/25 bg-[color:var(--sb-navy-deep)] shadow-[0_0_40px_rgba(0,0,0,0.7)] select-none"
       }
     >
       {/* Mobile Portrait Landscape Suggestion Banner */}
@@ -5512,6 +5669,17 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             >
               {reducedFlash ? "No Flash" : "Flash FX"}
             </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                (e.currentTarget as HTMLButtonElement).blur();
+                setShowControlsModal(true);
+              }}
+              title="Control Settings: Button Size, Left-Handed, Key Rebinding & Classic Toggle"
+              className="ml-0.5 px-2 py-0.5 rounded text-[9px] font-display font-bold uppercase text-cyan-300 hover:bg-cyan-400/20 flex items-center gap-1 transition cursor-pointer"
+            >
+              <Settings className="w-3 h-3" /> Controls
+            </button>
           </div>
         </div>
 
@@ -5679,14 +5847,20 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
 
           {/* Center Slanted Anime Launch Trigger Button */}
           <div className="flex flex-col items-center gap-1.5">
-            <button
-              onClick={() => startLaunchSequence()}
-              className="animate-pulse-glow -skew-x-10 px-8 py-3 rounded-lg bg-gradient-to-r from-cyan-400 via-sky-300 to-blue-500 hover:from-cyan-300 hover:to-blue-400 text-slate-950 font-display font-black text-lg tracking-widest uppercase transition transform hover:scale-[1.03] active:scale-[0.98] shadow-2xl border border-white/60 cursor-pointer"
-            >
-              <span className="inline-block skew-x-10">3 · 2 · 1 · LET IT RIP!</span>
-            </button>
-            <span className="text-[10px] font-mono-tech text-slate-300 bg-slate-950/90 px-3 py-0.5 rounded-full border border-slate-800">
-              {p2Mode === "local_p2" ? "ARROWS Move" : "ARROWS / WASD Move"} · X+Move 360° Dodge (10 SP) · Z Dash (25 SP) · C Guard (+Back Feint) · SPACE Jump (+Z Meteor) · 1/2/3/Q Arts · E+Move Pattern{p2Mode === "local_p2" ? " | P2: WASD Move · Y+WASD Dodge · G Dash · F Guard/Feint · T Jump · U Counter/Lock · R Ult" : ""}
+            {!(inputMode === "touch" && !controlSettings.classicControls) && (
+              <button
+                onClick={() => startLaunchSequence()}
+                className="animate-pulse-glow -skew-x-10 px-8 py-3 rounded-lg bg-gradient-to-r from-cyan-400 via-sky-300 to-blue-500 hover:from-cyan-300 hover:to-blue-400 text-slate-950 font-display font-black text-lg tracking-widest uppercase transition transform hover:scale-[1.03] active:scale-[0.98] shadow-2xl border border-white/60 cursor-pointer"
+              >
+                <span className="inline-block skew-x-10">3 · 2 · 1 · LET IT RIP!</span>
+              </button>
+            )}
+            <span className="text-[10px] font-mono-tech text-slate-300 bg-slate-950/90 px-3 py-0.5 rounded-full border border-slate-800 text-center">
+              {controlSettings.classicControls
+                ? `${p2Mode === "local_p2" ? "ARROWS Move" : "ARROWS / WASD Move"} · X+Move 360° Dodge (10 SP) · Z Dash (25 SP) · C Guard (+Back Feint) · SPACE Jump (+Z Meteor) · 1/2/3/Q Arts · E+Move Pattern${p2Mode === "local_p2" ? " | P2: WASD Move · Y+WASD Dodge · G Dash · F Guard/Feint · T Jump · U Counter/Lock · R Ult" : ""}`
+                : inputMode === "touch"
+                ? `Steer: ${controlSettings.leftHanded ? "Right" : "Left"} Half · Tap LAUNCH (becomes DASH / STRIKE) · SPIN flips CW/CCW`
+                : `${p2Mode === "local_p2" ? "ARROWS" : "ARROWS / WASD"} Steer · ${formatKeyCodeLabel(controlSettings.bindings.dash)} Launch/Dash/Strike · ${formatKeyCodeLabel(controlSettings.bindings.special)} SP · ${formatKeyCodeLabel(controlSettings.bindings.ult)} ULT · ${formatKeyCodeLabel(controlSettings.bindings.flipSpin)} Flip Spin · ${formatKeyCodeLabel(controlSettings.bindings.pause)} Pause`}
             </span>
           </div>
 
@@ -5753,17 +5927,220 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         </div>
       )}
 
-      {/* LIVE BATTLE ACTION BUTTONS (Switches live between Desktop Key Hints and Mobile >=48px Touch Pad) */}
+      {/* MODERN TOUCH PRE-LAUNCH ANCHOR: LAUNCH (in exact DASH spot) + SPIN FLIP (shown only during launch) */}
+      {phase === "prelaunch" && inputMode === "touch" && !controlSettings.classicControls && (() => {
+        const sc = controlSettings.buttonSize;
+        const dashPx = Math.round(72 * sc);
+        const arcPx = Math.max(56, Math.round(58 * sc));
+        const gapPx = Math.round(14 * sc);
+        const mir = controlSettings.leftHanded;
+        const padStyle: React.CSSProperties = mir
+          ? { left: "max(16px, env(safe-area-inset-left))", bottom: "max(16px, env(safe-area-inset-bottom))" }
+          : { right: "max(16px, env(safe-area-inset-right))", bottom: "max(16px, env(safe-area-inset-bottom))" };
+        return (
+          <div className="pointer-events-none absolute z-30" style={{ ...padStyle, width: dashPx + arcPx + gapPx, height: dashPx + arcPx + gapPx }}>
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                inputLayerRef.current?.setMode("touch");
+                triggerFlipSpin();
+              }}
+              style={{
+                ...(mir ? { left: dashPx + gapPx } : { right: dashPx + gapPx }),
+                bottom: Math.round(8 * sc),
+                width: arcPx,
+                height: arcPx,
+              }}
+              className="pointer-events-auto absolute rounded-full bg-slate-900/94 active:bg-violet-500/40 border-2 border-violet-400/75 text-violet-100 font-display font-black text-[11px] uppercase shadow-xl flex flex-col items-center justify-center touch-none"
+            >
+              <span>SPIN</span>
+              <span className="text-[9px] text-violet-300 font-mono-tech">{p1SpinDir.toUpperCase()}</span>
+            </button>
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                inputLayerRef.current?.setMode("touch");
+                startLaunchSequence();
+              }}
+              style={{
+                ...(mir ? { left: 0 } : { right: 0 }),
+                bottom: 0,
+                width: dashPx,
+                height: dashPx,
+              }}
+              className="pointer-events-auto absolute animate-pulse-glow rounded-full bg-gradient-to-br from-cyan-400 to-blue-500 active:scale-95 border-2 border-white/80 text-slate-950 font-display font-black text-xs tracking-wider uppercase shadow-2xl flex items-center justify-center touch-none"
+            >
+              LAUNCH
+            </button>
+          </div>
+        );
+      })()}
+
+      {/* LIVE BATTLE ACTION BUTTONS (Switches live between Desktop Key Hints, Modern Touch Arc, and Classic) */}
       {phase === "battling" && (
-        <div className="absolute bottom-4 left-4 right-4 flex items-end justify-between pointer-events-none">
-          {inputMode === "touch" ? (
-            <div className="pointer-events-none flex items-end justify-between w-full gap-3">
-              {/* Subtle Left Touch Zone Hint */}
+        <div className="pointer-events-none">
+          {inputMode === "touch" && !controlSettings.classicControls ? (() => {
+            const sc = controlSettings.buttonSize;
+            const dashPx = Math.round(72 * sc);
+            const arcPx = Math.max(56, Math.round(58 * sc));
+            const gapPx = Math.round(14 * sc);
+            const mir = controlSettings.leftHanded;
+            const joySideStyle: React.CSSProperties = mir
+              ? { right: "max(16px, env(safe-area-inset-right))", bottom: "max(16px, env(safe-area-inset-bottom))" }
+              : { left: "max(16px, env(safe-area-inset-left))", bottom: "max(16px, env(safe-area-inset-bottom))" };
+            const arcSideStyle: React.CSSProperties = mir
+              ? { left: "max(16px, env(safe-area-inset-left))", bottom: "max(16px, env(safe-area-inset-bottom))" }
+              : { right: "max(16px, env(safe-area-inset-right))", bottom: "max(16px, env(safe-area-inset-bottom))" };
+            return (
+              <>
+                <div
+                  style={joySideStyle}
+                  className="pointer-events-none absolute z-20 px-3 py-1.5 rounded-full bg-slate-950/70 border border-cyan-400/30 text-[10px] font-mono-tech font-bold uppercase tracking-wider text-cyan-300/80"
+                >
+                  {mir ? "Touch Right · Steer" : "Touch Left · Steer"}
+                </div>
+
+                {/* Ergonomic Thumb Arc: Bottom-Corner DASH (~72px) + SP Left + ULT Above (>=56px, >=12px apart) */}
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  style={{ ...arcSideStyle, width: dashPx + arcPx + gapPx, height: dashPx + arcPx + gapPx }}
+                  className="pointer-events-auto absolute z-30"
+                >
+                  {/* SP Button (left of DASH, mirrored right if left-handed) */}
+                  <button
+                    ref={touchSpBtnRef}
+                    type="button"
+                    data-ready="true"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      inputLayerRef.current?.setMode("touch");
+                      triggerUnifiedSpecial();
+                    }}
+                    style={{
+                      ...(mir ? { left: dashPx + gapPx } : { right: dashPx + gapPx }),
+                      bottom: Math.round(6 * sc),
+                      width: arcPx,
+                      height: arcPx,
+                    }}
+                    className="group absolute rounded-full overflow-hidden bg-slate-950/92 border-2 border-slate-700 text-slate-300 font-display font-black text-xs uppercase shadow-xl flex items-center justify-center touch-none data-[ready=true]:border-indigo-400 data-[ready=true]:text-white data-[ready=true]:shadow-[0_0_16px_rgba(129,140,248,0.55)] data-[ready=sweet]:border-amber-300 data-[ready=sweet]:text-amber-200"
+                  >
+                    <div
+                      ref={touchSpFillRef}
+                      className="pointer-events-none absolute bottom-0 left-0 right-0 bg-indigo-500/35 transition-[height] duration-75"
+                      style={{ height: "100%" }}
+                    />
+                    <svg viewBox="0 0 56 56" className="pointer-events-none absolute inset-0 w-full h-full -rotate-90">
+                      <circle cx="28" cy="28" r="24" fill="none" stroke="rgba(148,163,184,0.22)" strokeWidth="3" />
+                      <circle
+                        ref={touchSpRingRef}
+                        cx="28"
+                        cy="28"
+                        r="24"
+                        fill="none"
+                        stroke="#818cf8"
+                        strokeWidth="3.5"
+                        strokeLinecap="round"
+                        strokeDasharray="150.8"
+                        strokeDashoffset="0"
+                      />
+                    </svg>
+                    <span className="relative z-10">SP</span>
+                  </button>
+
+                  {/* ULT Button (above DASH, glows gold when 100 SP ready) */}
+                  <button
+                    ref={touchUltBtnRef}
+                    type="button"
+                    disabled
+                    data-ready="false"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      inputLayerRef.current?.setMode("touch");
+                      triggerManualSpecial("p1");
+                    }}
+                    style={{
+                      ...(mir ? { left: Math.round(6 * sc) } : { right: Math.round(6 * sc) }),
+                      bottom: dashPx + gapPx,
+                      width: arcPx,
+                      height: arcPx,
+                    }}
+                    className="group absolute rounded-full overflow-hidden bg-slate-950/92 border-2 border-slate-700 text-slate-400 font-display font-black text-xs uppercase shadow-xl flex items-center justify-center touch-none data-[ready=true]:animate-pulse data-[ready=true]:bg-gradient-to-br data-[ready=true]:from-amber-400 data-[ready=true]:to-orange-500 data-[ready=true]:text-slate-950 data-[ready=true]:border-amber-200 data-[ready=true]:shadow-[0_0_26px_rgba(251,191,36,0.85)]"
+                  >
+                    <div
+                      ref={touchUltFillRef}
+                      className="pointer-events-none absolute bottom-0 left-0 right-0 bg-amber-400/30 transition-[height] duration-75"
+                      style={{ height: "45%" }}
+                    />
+                    <svg viewBox="0 0 56 56" className="pointer-events-none absolute inset-0 w-full h-full -rotate-90">
+                      <circle cx="28" cy="28" r="24" fill="none" stroke="rgba(148,163,184,0.22)" strokeWidth="3" />
+                      <circle
+                        ref={touchUltRingRef}
+                        cx="28"
+                        cy="28"
+                        r="24"
+                        fill="none"
+                        stroke="#fbbf24"
+                        strokeWidth="3.5"
+                        strokeLinecap="round"
+                        strokeDasharray="150.8"
+                        strokeDashoffset="83"
+                      />
+                    </svg>
+                    <span className="relative z-10">ULT</span>
+                  </button>
+
+                  {/* Primary DASH / STRIKE Button (~72px) */}
+                  <button
+                    ref={touchDashBtnRef}
+                    type="button"
+                    data-ready="true"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      inputLayerRef.current?.setMode("touch");
+                      triggerConfirm();
+                    }}
+                    style={{
+                      ...(mir ? { left: 0 } : { right: 0 }),
+                      bottom: 0,
+                      width: dashPx,
+                      height: dashPx,
+                    }}
+                    className="group absolute rounded-full overflow-hidden bg-slate-950/94 border-2 border-slate-600 text-slate-300 font-display font-black text-xs tracking-wider uppercase shadow-2xl flex items-center justify-center touch-none data-[ready=true]:border-cyan-400 data-[ready=true]:text-cyan-100 data-[ready=true]:shadow-[0_0_20px_rgba(34,211,238,0.45)] data-[ready=strike]:animate-pulse data-[ready=strike]:bg-amber-400 data-[ready=strike]:border-white data-[ready=strike]:text-slate-950 data-[ready=strike]:shadow-[0_0_26px_rgba(250,204,21,0.85)]"
+                  >
+                    <div
+                      ref={touchDashFillRef}
+                      className="pointer-events-none absolute bottom-0 left-0 right-0 bg-cyan-500/35 transition-[height] duration-75"
+                      style={{ height: "100%" }}
+                    />
+                    <svg viewBox="0 0 56 56" className="pointer-events-none absolute inset-0 w-full h-full -rotate-90">
+                      <circle cx="28" cy="28" r="24" fill="none" stroke="rgba(148,163,184,0.22)" strokeWidth="2.5" />
+                      <circle
+                        ref={touchDashRingRef}
+                        cx="28"
+                        cy="28"
+                        r="24"
+                        fill="none"
+                        stroke="#22d3ee"
+                        strokeWidth="3"
+                        strokeLinecap="round"
+                        strokeDasharray="150.8"
+                        strokeDashoffset="0"
+                      />
+                    </svg>
+                    <span ref={touchDashLabelRef} className="relative z-10">DASH</span>
+                  </button>
+                </div>
+              </>
+            );
+          })() : inputMode === "touch" ? (
+            <div className="pointer-events-none absolute bottom-4 left-4 right-4 flex items-end justify-between gap-3">
+              {/* Classic Touch Layout */}
               <div className="px-3 py-2 rounded-full bg-slate-950/75 border border-cyan-400/35 text-[10px] font-mono-tech font-bold uppercase tracking-wider text-cyan-300/85">
                 Drag Left Zone · Steer
               </div>
 
-              {/* Right-Side Ergonomic Touch Action Buttons (>= 48x48px, simultaneous multi-touch) */}
               <div
                 onPointerDown={(e) => e.stopPropagation()}
                 className="pointer-events-auto grid grid-cols-3 gap-2 items-center justify-items-center"
@@ -5851,8 +6228,94 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                 </button>
               </div>
             </div>
+          ) : !controlSettings.classicControls ? (
+            <div className="pointer-events-none absolute bottom-4 left-4 right-4 flex items-end justify-between gap-2">
+              {/* Clean Modern Desktop Strip (Key shown on every button, removes unused clutter) */}
+              <div className="pointer-events-auto flex items-center gap-2">
+                <button
+                  ref={modernDashBtnRef}
+                  type="button"
+                  data-ready="true"
+                  onClick={(e) => {
+                    (e.currentTarget as HTMLButtonElement).blur();
+                    triggerConfirm();
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-slate-950/92 border border-slate-700 text-slate-300 font-display font-black text-xs tracking-wider uppercase flex items-center gap-1.5 transition cursor-pointer data-[ready=true]:border-cyan-400/75 data-[ready=true]:text-cyan-100 data-[ready=true]:hover:bg-cyan-500/20 data-[ready=strike]:bg-amber-400 data-[ready=strike]:border-white data-[ready=strike]:text-slate-950"
+                >
+                  <Zap className="w-3.5 h-3.5 text-cyan-400" />
+                  <span ref={modernDashLabelRef}>DASH</span>
+                  <span className="px-1.5 py-0.5 rounded bg-slate-800/90 text-[10px] font-mono-tech text-cyan-300">
+                    {formatKeyCodeLabel(controlSettings.bindings.dash)}
+                  </span>
+                </button>
+                <button
+                  ref={modernSpBtnRef}
+                  type="button"
+                  data-ready="true"
+                  onClick={(e) => {
+                    (e.currentTarget as HTMLButtonElement).blur();
+                    triggerUnifiedSpecial();
+                  }}
+                  className="relative overflow-hidden px-4 py-2.5 rounded-xl bg-slate-950/92 border border-slate-700 text-slate-300 font-display font-black text-xs tracking-wider uppercase flex items-center gap-1.5 transition cursor-pointer data-[ready=true]:border-indigo-400/80 data-[ready=true]:text-indigo-100 data-[ready=true]:hover:bg-indigo-500/20 data-[ready=sweet]:border-amber-300 data-[ready=sweet]:text-amber-200"
+                >
+                  <div
+                    ref={modernSpFillRef}
+                    className="pointer-events-none absolute inset-y-0 left-0 bg-indigo-500/25 transition-[width] duration-75"
+                    style={{ width: "100%" }}
+                  />
+                  <Sparkles className="relative z-10 w-3.5 h-3.5 text-indigo-300" />
+                  <span className="relative z-10">SP</span>
+                  <span className="relative z-10 px-1.5 py-0.5 rounded bg-slate-800/90 text-[10px] font-mono-tech text-indigo-300">
+                    {formatKeyCodeLabel(controlSettings.bindings.special)}
+                  </span>
+                </button>
+                <button
+                  ref={modernUltBtnRef}
+                  type="button"
+                  disabled
+                  data-ready="false"
+                  onClick={(e) => {
+                    (e.currentTarget as HTMLButtonElement).blur();
+                    triggerManualSpecial("p1");
+                  }}
+                  className="relative overflow-hidden px-4 py-2.5 rounded-xl bg-slate-950/92 border border-slate-700 text-slate-400 font-display font-black text-xs tracking-wider uppercase flex items-center gap-1.5 transition cursor-not-allowed data-[ready=true]:animate-pulse data-[ready=true]:bg-gradient-to-r data-[ready=true]:from-amber-400 data-[ready=true]:to-orange-500 data-[ready=true]:text-slate-950 data-[ready=true]:border-amber-200 data-[ready=true]:shadow-[0_0_24px_rgba(251,191,36,0.75)] data-[ready=true]:cursor-pointer"
+                >
+                  <div
+                    ref={modernUltFillRef}
+                    className="pointer-events-none absolute inset-y-0 left-0 bg-amber-400/20 transition-[width] duration-75"
+                    style={{ width: "45%" }}
+                  />
+                  <Flame className="relative z-10 w-3.5 h-3.5" />
+                  <span className="relative z-10">ULT</span>
+                  <span className="relative z-10 px-1.5 py-0.5 rounded bg-slate-900/75 text-[10px] font-mono-tech text-amber-300">
+                    {formatKeyCodeLabel(controlSettings.bindings.ult)}
+                  </span>
+                </button>
+              </div>
+
+              <div className="pointer-events-auto flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    (e.currentTarget as HTMLButtonElement).blur();
+                    togglePauseMatch();
+                  }}
+                  className="px-3 py-2 rounded-xl bg-slate-950/90 hover:bg-amber-500/20 border border-amber-400/45 text-amber-200 font-display font-bold text-xs uppercase flex items-center gap-1 cursor-pointer"
+                >
+                  <Pause className="w-3.5 h-3.5" /> Pause [{formatKeyCodeLabel(controlSettings.bindings.pause)}]
+                </button>
+                {onExitArena && (
+                  <button
+                    onClick={onExitArena}
+                    className="px-3 py-2 rounded-xl bg-slate-950/85 hover:bg-slate-800 border border-slate-700 text-xs text-slate-300 cursor-pointer"
+                  >
+                    End Match
+                  </button>
+                )}
+              </div>
+            </div>
           ) : (
-          <>
+          <div className="pointer-events-none absolute bottom-4 left-4 right-4 flex items-end justify-between">
           <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
             <button
               onClick={triggerManualDodge}
@@ -6022,12 +6485,12 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               )}
             </div>
           </div>
-          </>
+          </div>
           )}
         </div>
       )}
 
-      {/* Floating Pause Toggle for Touch Mode (always >=48px, never overlaps action buttons) */}
+      {/* Top-Center Pause Toggle for Touch Mode (always >=44px, clear of HUD wings & battlepad) */}
       {(phase === "battling" || phase === "countdown") && inputMode === "touch" && (
         <button
           type="button"
@@ -6035,9 +6498,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             e.stopPropagation();
             togglePauseMatch();
           }}
-          className="min-w-[48px] min-h-[48px] px-3 absolute top-16 right-4 z-30 rounded-xl bg-slate-950/90 border border-amber-400/50 text-amber-200 font-display font-bold text-xs uppercase flex items-center justify-center gap-1 shadow-lg touch-none"
+          className="min-w-[48px] min-h-[40px] px-3 absolute top-[92px] left-1/2 -translate-x-1/2 z-30 rounded-full bg-slate-950/90 border border-amber-400/50 text-amber-200 font-display font-bold text-[10px] uppercase flex items-center justify-center gap-1.5 shadow-lg touch-none"
         >
-          <Pause className="w-4 h-4" />
+          <Pause className="w-3.5 h-3.5" /> Pause
         </button>
       )}
 
@@ -6049,9 +6512,13 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               Match Paused
             </div>
             <div className="text-xs font-mono-tech text-slate-400">
-              {inputMode === "touch"
-                ? "Steer: Left Thumb · Actions: Right Pad"
-                : "Arrows/WASD Steer · Z Dash · Q Counter · K Spin · E Ult · Esc Resume"}
+              {controlSettings.classicControls
+                ? inputMode === "touch"
+                  ? "Classic: Left Steer · Right 3x2 Pad"
+                  : "Classic: Arrows/WASD · Z Dash · Q Counter · K Spin · E Ult · Esc Resume"
+                : inputMode === "touch"
+                ? `Steer: ${controlSettings.leftHanded ? "Right" : "Left"} Half · DASH / SP / ULT Arc`
+                : `Arrows/WASD · ${formatKeyCodeLabel(controlSettings.bindings.dash)} Dash · ${formatKeyCodeLabel(controlSettings.bindings.special)} SP · ${formatKeyCodeLabel(controlSettings.bindings.ult)} ULT · ${formatKeyCodeLabel(controlSettings.bindings.pause)} Resume`}
             </div>
             <div className="flex flex-col gap-2.5 pt-1">
               <button
@@ -6059,7 +6526,14 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                 onClick={togglePauseMatch}
                 className="min-h-[48px] w-full px-4 py-2.5 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-black text-sm uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer"
               >
-                <Play className="w-4 h-4" /> Resume {inputMode === "keyboard" ? "[Esc]" : ""}
+                <Play className="w-4 h-4" /> Resume {inputMode === "keyboard" ? `[${formatKeyCodeLabel(controlSettings.bindings.pause)}]` : ""}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowControlsModal(true)}
+                className="min-h-[44px] w-full px-4 py-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-cyan-500/40 text-cyan-200 font-display font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Settings className="w-3.5 h-3.5" /> Control Settings
               </button>
               {onExitArena && (
                 <button
@@ -6074,6 +6548,150 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                   Exit Match
                 </button>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CONTROL SETTINGS MODAL (Button Size, Left-Handed Mirror, Key Rebinding, Classic Controls Switch) */}
+      {showControlsModal && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute inset-0 z-[60] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md hud-chamfer bg-slate-900 border border-cyan-400/50 p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Settings className="w-4 h-4 text-cyan-300" />
+                <h3 className="sb-heading text-lg font-black italic uppercase tracking-wider text-white">
+                  Control Settings
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setListeningBindKey(null);
+                  setShowControlsModal(false);
+                }}
+                className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <div className="flex justify-between text-slate-200 mb-1">
+                  <span>Touch Button Size</span>
+                  <span className="font-mono-tech text-cyan-300 font-bold">
+                    {Math.round(controlSettings.buttonSize * 100)}% (DASH {Math.round(72 * controlSettings.buttonSize)}px)
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.85}
+                  max={1.30}
+                  step={0.05}
+                  value={controlSettings.buttonSize}
+                  onChange={(e) =>
+                    updateControlSettings((prev) => ({
+                      ...prev,
+                      buttonSize: Number(e.target.value),
+                    }))
+                  }
+                  className="w-full accent-cyan-400"
+                />
+              </div>
+
+              <label className="flex items-center justify-between bg-slate-950/80 border border-slate-800 rounded-xl px-3 py-2.5 cursor-pointer">
+                <div>
+                  <div className="font-bold text-white">Left-handed mirror</div>
+                  <div className="text-[10px] text-slate-400">Move actions left and joystick to right half</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={controlSettings.leftHanded}
+                  onChange={(e) =>
+                    updateControlSettings((prev) => ({ ...prev, leftHanded: e.target.checked }))
+                  }
+                  className="accent-cyan-400 w-4 h-4"
+                />
+              </label>
+
+              <label className="flex items-center justify-between bg-slate-950/80 border border-slate-800 rounded-xl px-3 py-2.5 cursor-pointer">
+                <div>
+                  <div className="font-bold text-white">Classic controls</div>
+                  <div className="text-[10px] text-slate-400">Restore original Z/X/C/K layout &amp; 3x2 pad</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={controlSettings.classicControls}
+                  onChange={(e) =>
+                    updateControlSettings((prev) => ({ ...prev, classicControls: e.target.checked }))
+                  }
+                  className="accent-amber-400 w-4 h-4"
+                />
+              </label>
+
+              {!controlSettings.classicControls && (
+                <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3 space-y-2">
+                  <div className="text-[10px] font-display font-bold uppercase tracking-wider text-cyan-300">
+                    Keyboard Rebinding (Steer fixed: Arrows / WASD)
+                  </div>
+                  {(
+                    [
+                      ["dash", "Dash / Launch / Strike"],
+                      ["special", "SP (Special Art)"],
+                      ["ult", "ULT (100 Spirit)"],
+                      ["flipSpin", "Flip Spin (CW/CCW)"],
+                      ["pause", "Pause"],
+                    ] as Array<[keyof ControlBindings, string]>
+                  ).map(([keyName, label]) => (
+                    <div key={keyName} className="flex items-center justify-between gap-2">
+                      <span className="text-slate-300">{label}</span>
+                      <button
+                        type="button"
+                        onClick={() => setListeningBindKey(keyName)}
+                        className={`min-w-[88px] px-2.5 py-1 rounded border font-mono-tech text-[11px] font-bold uppercase cursor-pointer ${
+                          listeningBindKey === keyName
+                            ? "bg-amber-400 border-white text-slate-950 animate-pulse"
+                            : "bg-slate-900 border-slate-700 text-cyan-300 hover:border-cyan-400"
+                        }`}
+                      >
+                        {listeningBindKey === keyName
+                          ? "Press key..."
+                          : formatKeyCodeLabel(controlSettings.bindings[keyName])}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex justify-between items-center pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setListeningBindKey(null);
+                    updateControlSettings(() => ({
+                      ...DEFAULT_CONTROL_SETTINGS,
+                      bindings: { ...DEFAULT_CONTROL_SETTINGS.bindings },
+                    }));
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-[11px] cursor-pointer"
+                >
+                  Reset Defaults
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setListeningBindKey(null);
+                    setShowControlsModal(false);
+                  }}
+                  className="px-4 py-1.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-black text-xs uppercase cursor-pointer"
+                >
+                  Save &amp; Close
+                </button>
+              </div>
             </div>
           </div>
         </div>

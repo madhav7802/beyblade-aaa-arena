@@ -1,5 +1,6 @@
-import { CareerSaveData, UpgradeLevels } from "@/types/game";
+import { CareerSaveData, ControlSettings, UpgradeLevels } from "@/types/game";
 import { getUpgradeCost } from "@/data/partsCatalog";
+import { DEFAULT_CONTROL_SETTINGS, normalizeControlSettings } from "@/engine/inputLayer";
 import {
   BladeConfig,
   bladeConfigToBuild,
@@ -8,6 +9,34 @@ import {
 } from "@/schema/bladeConfig";
 
 const STORAGE_KEY = "hyper_blade_zero_save_v1";
+const CONTROLS_STORAGE_KEY = "hyper_blade_controls_v1";
+
+export function loadControlSettings(): ControlSettings {
+  try {
+    const raw = localStorage.getItem(CONTROLS_STORAGE_KEY);
+    if (raw) return normalizeControlSettings(JSON.parse(raw));
+    const saveRaw = localStorage.getItem(STORAGE_KEY);
+    if (saveRaw) {
+      const parsed = JSON.parse(saveRaw) as Partial<CareerSaveData>;
+      if (parsed.controls) return normalizeControlSettings(parsed.controls);
+    }
+  } catch {}
+  return normalizeControlSettings(DEFAULT_CONTROL_SETTINGS);
+}
+
+export function saveControlSettings(settings: ControlSettings): ControlSettings {
+  const normalized = normalizeControlSettings(settings);
+  try {
+    localStorage.setItem(CONTROLS_STORAGE_KEY, JSON.stringify(normalized));
+    const saveRaw = localStorage.getItem(STORAGE_KEY);
+    if (saveRaw) {
+      const parsed = JSON.parse(saveRaw) as CareerSaveData;
+      parsed.controls = normalized;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
+    }
+  } catch {}
+  return normalized;
+}
 
 export const INITIAL_SAVE_DATA: CareerSaveData = {
   coins: 450,
@@ -91,6 +120,7 @@ export function loadSaveData(): CareerSaveData {
       activeBladeConfig: hydratedConfig,
       stats: { ...INITIAL_SAVE_DATA.stats, ...(parsed.stats ?? {}) },
       audio: { ...INITIAL_SAVE_DATA.audio, ...(parsed.audio ?? {}) },
+      controls: normalizeControlSettings(parsed.controls),
     };
   } catch {
     return {

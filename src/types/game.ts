@@ -277,4 +277,20 @@ export interface CareerSaveData {
     bgmEnabled: boolean;
     volume: number;
   };
+  controls?: ControlSettings;
+}
+
+export interface ControlBindings {
+  dash: string;
+  special: string;
+  ult: string;
+  flipSpin: string;
+  pause: string;
+}
+
+export interface ControlSettings {
+  classicControls: boolean;
+  buttonSize: number;
+  leftHanded: boolean;
+  bindings: ControlBindings;
 }
