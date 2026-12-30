@@ -3273,13 +3273,18 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                 shakeIntensity = Math.max(shakeIntensity, reducedFlashRef.current ? 0.04 : 0.12);
                 spawnElementalBurst(c.x, c.y, c.z, awakenSeq.owner === "p1" ? p1Build.layerId : p2Build.layerId);
               }
-              // Light camera shake on real clashes, scaled conservatively so readability stays crisp
+              // Heavy punchy camera shake + FOV kick on clashes!
               if (!c.isBurst) {
-                const lightShake = c.isHeavyHit || c.isStrongClash || c.isDashClash ? 0.095 : 0.042;
+                const heavyImpact = c.isHeavyHit || c.isStrongClash || c.isDashClash;
+                const lightShake = heavyImpact ? 0.15 : 0.065;
                 shakeIntensity = Math.max(
                   shakeIntensity,
-                  Math.min(reducedFlashRef.current ? 0.035 : 0.11, lightShake * Math.max(0.7, c.force))
+                  Math.min(reducedFlashRef.current ? 0.045 : 0.17, lightShake * Math.max(0.75, c.force))
                 );
+                if (heavyImpact) {
+                  fovKickTimer = Math.max(fovKickTimer, 0.20);
+                  triggerSpeedLines(320);
+                }
               }
               if (c.isHeavyHit && !c.isBurst) {
                 heavyZoomTimer = BATTLE_CONFIG.heavyHit.quickZoomDurationSec;
@@ -3572,8 +3577,19 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                     lw.baseOpacity = 0.80;
                   }
                 } else if (ev.event === "impact") {
-                  shakeIntensity = Math.max(shakeIntensity, reducedFlashRef.current ? 0.04 : 0.13);
-                  soundEngine.playClash(1.0);
+                  shakeIntensity = Math.max(shakeIntensity, reducedFlashRef.current ? 0.05 : ev.move.type === "ult" ? 0.19 : 0.15);
+                  fovKickTimer = Math.max(fovKickTimer, ev.move.type === "ult" ? 0.24 : 0.18);
+                  triggerSpeedLines(ev.move.type === "ult" ? 420 : 300);
+                  sharedVfx.emitShockwave(
+                    ev.x,
+                    ev.y,
+                    ev.z,
+                    cHex,
+                    ev.move.type === "ult" ? 13.5 : 8.5,
+                    ev.move.type === "ult" ? 0.42 : 0.30,
+                    0.85
+                  );
+                  soundEngine.playClash(ev.move.type === "ult" ? 1.35 : 1.12);
                   if (ev.move.fx.impact === "twin_red_slash") {
                     triggerScreenFlash("rgba(239,68,68,0.85)");
                     const heading = Math.atan2(ev.dirZ, ev.dirX);
@@ -3794,6 +3810,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               const dColor = dActor.actionVariant !== "forward" ? "#38bdf8" : dActor.build.customColours?.emissive ?? dLayer.emissiveColor;
               const dLen = Math.hypot(dActor.vx, dActor.vz) || 1;
               sharedVfx.emitDash(dActor.x, dActor.y, dActor.z, dActor.vx / dLen, dActor.vz / dLen, dTheme.emissiveHex);
+              sharedVfx.emitShockwave(dActor.x, dActor.y, dActor.z, dTheme.emissiveHex, 6.8, 0.26, 0.68);
               emitBladeSignatureVfx(dActor);
               triggerMoveTag(
                 stepOut.dashTriggered,
@@ -3801,7 +3818,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                 dColor
               );
               soundEngine.playDash();
-              triggerSpeedLines(stepOut.jumpTriggered ? 440 : 360);
+              fovKickTimer = Math.max(fovKickTimer, 0.18);
+              triggerSpeedLines(stepOut.jumpTriggered ? 460 : 380);
             }
 
             if (stepOut.targetLockEvent?.kind === "perfect_hit") {

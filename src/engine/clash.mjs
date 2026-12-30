@@ -1,5 +1,5 @@
-export const CFG = { restitution: 0.6, minHitSpeed: 1.2, hitCooldown: 0.35,
-  maxSpeed: 14, maxTilt: 0.35, tiltKick: 0.25, spring: 90, damping: 12, step: 1/120 };
+export const CFG = { restitution: 0.88, minHitSpeed: 1.2, hitCooldown: 0.35,
+  maxSpeed: 32, maxTilt: 0.42, tiltKick: 0.36, spring: 105, damping: 12, step: 1/120 };
 
 // a, b: { x, z, vx, vz, r, m, tilt, tiltV, tiltDir }
 export function resolveClash(a, b, now, state, cfg = CFG) {

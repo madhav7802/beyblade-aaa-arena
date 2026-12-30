@@ -328,11 +328,11 @@ export function stepDataMove(
       rt.dashStep = 1;
 
       if (mv.motion.kind === "lunge") {
-        const lungeSpd = mv.motion.speed * 10.5;
+        const lungeSpd = mv.motion.speed * 13.8;
         actor.vx = rt.dirX * lungeSpd;
         actor.vz = rt.dirZ * lungeSpd;
       } else if (mv.motion.kind === "double_dash") {
-        const dashSpd = mv.motion.speed * 10.2;
+        const dashSpd = mv.motion.speed * 13.6;
         const px = -rt.dirZ;
         const pz = rt.dirX;
         actor.vx = (rt.dirX + px * 0.14) * dashSpd;
@@ -346,21 +346,21 @@ export function stepDataMove(
       } else if (mv.motion.kind === "moon_orbit") {
         const tanX = -rt.dirZ;
         const tanZ = rt.dirX;
-        const orbSpd = mv.motion.speed * 9.0;
-        actor.vx = tanX * orbSpd + rt.dirX * 2.2;
-        actor.vz = tanZ * orbSpd + rt.dirZ * 2.2;
+        const orbSpd = mv.motion.speed * 11.4;
+        actor.vx = tanX * orbSpd + rt.dirX * 2.8;
+        actor.vz = tanZ * orbSpd + rt.dirZ * 2.8;
       } else if (mv.motion.kind === "pack_hunt") {
-        const res = positionBehindFoeStrike(actor, foe, arenaRadius, 1, mv.motion.speed * 10.6);
+        const res = positionBehindFoeStrike(actor, foe, arenaRadius, 1, mv.motion.speed * 13.8);
         rt.dirX = res.dirX;
         rt.dirZ = res.dirZ;
       } else if (mv.motion.kind === "stampede") {
-        const rushSpd = mv.motion.speed * 10.4;
+        const rushSpd = mv.motion.speed * 14.0;
         actor.vx = rt.dirX * rushSpd;
         actor.vz = rt.dirZ * rushSpd;
       } else if (mv.motion.kind === "zigzag_dash") {
         const px = -rt.dirZ;
         const pz = rt.dirX;
-        const turnSpd = mv.motion.speed * 10.5;
+        const turnSpd = mv.motion.speed * 13.6;
         actor.vx = (rt.dirX * 0.78 + px * 0.62) * turnSpd;
         actor.vz = (rt.dirZ * 0.78 + pz * 0.62) * turnSpd;
       } else if (mv.motion.kind === "storm_break") {
@@ -401,7 +401,7 @@ export function stepDataMove(
       rt.dirZ = dz2 / d2;
       const px = -rt.dirZ;
       const pz = rt.dirX;
-      const dashSpd2 = mv.motion.speed * 11.2;
+      const dashSpd2 = mv.motion.speed * 14.2;
       actor.vx = (rt.dirX - px * 0.14) * dashSpd2;
       actor.vz = (rt.dirZ - pz * 0.14) * dashSpd2;
       outEvents.push({
@@ -431,14 +431,14 @@ export function stepDataMove(
       const tanZ = rNx;
       const desiredR = actor.r + foe.r + 0.14;
       const radErr = dOrb - desiredR;
-      const orbSpd = mv.motion.speed * 8.6;
+      const orbSpd = mv.motion.speed * 11.0;
       actor.vx = tanX * orbSpd + rNx * Math.max(-5.5, Math.min(7.5, radErr * 4.5));
       actor.vz = tanZ * orbSpd + rNz * Math.max(-5.5, Math.min(7.5, radErr * 4.5));
     } else if (mv.motion.kind === "pack_hunt") {
       if (rt.dashStep === 1 && rt.phaseTimer <= (mv.active * 2) / 3) {
         rt.dashStep = 2;
         rt.hitApplied = false;
-        const res = positionBehindFoeStrike(actor, foe, arenaRadius, -1, mv.motion.speed * 11.0);
+        const res = positionBehindFoeStrike(actor, foe, arenaRadius, -1, mv.motion.speed * 14.0);
         rt.dirX = res.dirX;
         rt.dirZ = res.dirZ;
         outEvents.push({
@@ -455,7 +455,7 @@ export function stepDataMove(
       } else if (rt.dashStep === 2 && rt.phaseTimer <= mv.active / 3) {
         rt.dashStep = 3;
         rt.hitApplied = false;
-        const res = positionBehindFoeStrike(actor, foe, arenaRadius, 0, mv.motion.speed * 11.6);
+        const res = positionBehindFoeStrike(actor, foe, arenaRadius, 0, mv.motion.speed * 14.6);
         rt.dirX = res.dirX;
         rt.dirZ = res.dirZ;
         outEvents.push({
@@ -471,7 +471,7 @@ export function stepDataMove(
         });
       }
     } else if (mv.motion.kind === "stampede" && !rt.hitApplied) {
-      const rushSpd = mv.motion.speed * 10.4;
+      const rushSpd = mv.motion.speed * 14.0;
       actor.vx = rt.dirX * rushSpd;
       actor.vz = rt.dirZ * rushSpd;
     } else if (mv.motion.kind === "zigzag_dash") {
@@ -484,7 +484,7 @@ export function stepDataMove(
         rt.dirZ = dz / d;
         const px = -rt.dirZ;
         const pz = rt.dirX;
-        const turnSpd = mv.motion.speed * 10.8;
+        const turnSpd = mv.motion.speed * 14.0;
         actor.vx = (rt.dirX * 0.76 - px * 0.65) * turnSpd;
         actor.vz = (rt.dirZ * 0.76 - pz * 0.65) * turnSpd;
         outEvents.push({
@@ -505,7 +505,7 @@ export function stepDataMove(
         const d = Math.hypot(dx, dz) || 1;
         rt.dirX = dx / d;
         rt.dirZ = dz / d;
-        const turnSpd = mv.motion.speed * 11.4;
+        const turnSpd = mv.motion.speed * 14.6;
         actor.vx = rt.dirX * turnSpd;
         actor.vz = rt.dirZ * turnSpd;
         outEvents.push({
@@ -561,7 +561,7 @@ export function stepDataMove(
         const ix = dist > 0.001 ? hdx / dist : rt.dirX;
         const iz = dist > 0.001 ? hdz / dist : rt.dirZ;
         const foeKbScale = foe.dataMove ? getDataMoveKnockbackScale(foe.dataMove) : 1.0;
-        const kbSpeed = mv.hit.knockback * 9.5 * foeKbScale;
+        const kbSpeed = mv.hit.knockback * 12.6 * foeKbScale;
         foe.vx += ix * kbSpeed;
         foe.vz += iz * kbSpeed;
         foe.lastHitAge = 0;

@@ -678,7 +678,7 @@ function enterBladeAction(
       return false;
     }
     blade.spirit = Math.max(0, blade.spirit - cfg.actions.dodge.spiritCost);
-    blade.dodgeCooldownTimer = cfg.actions.dodge.cooldownSec;
+    blade.dodgeCooldownTimer = Math.max(0.5, cfg.actions.dodge.cooldownSec * 0.72);
     blade.invincibleTimer = cfg.actions.dodge.activeSec;
     blade.perfectDodgeConsumed = false;
     if (
@@ -731,7 +731,7 @@ function enterBladeAction(
     if (blade.spirit < cost || blade.rpm <= 180) return false;
     blade.spirit = Math.max(0, blade.spirit - cost);
     blade.state = "windup";
-    blade.stateTimer = cfg.actions.dash.windupSec;
+    blade.stateTimer = Math.min(0.04, cfg.actions.dash.windupSec * 0.45);
     blade.activeAction = "dash";
     blade.actionVariant = variant;
     blade.actionApplied = false;
@@ -1343,8 +1343,9 @@ export function stepSimulation(
           b.actionApplied = true;
           if (b.activeAction === "dodge") {
             const dg = activeCfg.actions.dodge;
-            b.vx = b.dodgeDirX * dg.impulse;
-            b.vz = b.dodgeDirZ * dg.impulse;
+            const dodgeMag = Math.max(20.0, Math.min(24.5, dg.impulse * 1.65));
+            b.vx = b.dodgeDirX * dodgeMag;
+            b.vz = b.dodgeDirZ * dodgeMag;
           } else if (b.activeAction === "dash") {
             const v = getDashVariantConfig(activeCfg.actions.dash, b.actionVariant);
             const inMag = Math.hypot(input.moveX, input.moveZ);
@@ -1600,7 +1601,7 @@ export function stepSimulation(
         const patternScale = b.patternTimer > 0 ? 0.65 : 1.0;
         const moveSteerScale = getDataMoveSteeringScale(b.dataMove);
         const steerForce =
-          (input.sharpControl ? 30.0 : 22.0) *
+          (input.sharpControl ? 44.0 : 30.0) *
           (0.65 + (b.stats.orbitalGrip / 1.5) * 0.55) *
           massFactor *
           counterTurnBoost *
@@ -1675,14 +1676,17 @@ export function stepSimulation(
 
     const activeDataMove = b.dataMove.activeMove;
     const isSpecDash = b.state === "active" && b.activeAction === "dash";
+    const isSpecDodge = b.state === "active" && b.activeAction === "dodge";
     const baseTopSpeed = isSpecDash
       ? SPEC_DASH_SPEED_MPS
+      : isSpecDodge
+      ? 24.5
       : isAwakened
       ? Math.max(SPEC_TOP_SPEED_MPS * 1.15, activeCfg.awakening.maxLinearSpeed)
       : SPEC_TOP_SPEED_MPS;
     const maxLinearSpeed =
       activeDataMove && (b.dataMove.phase === "windup" || b.dataMove.phase === "active")
-        ? Math.max(baseTopSpeed, activeDataMove.motion.speed * 11.2)
+        ? Math.max(baseTopSpeed, activeDataMove.motion.speed * 15.0)
         : baseTopSpeed;
     if (speed > maxLinearSpeed && b.attachedRailIdx === null) {
       b.vx = (b.vx / speed) * maxLinearSpeed;
@@ -2194,8 +2198,8 @@ export function stepSimulation(
         p1Act === "signature_art" ||
         p2Act === "signature_art";
 
-      // One unified Spirit meter: gains on real clashes!
-      const spiritGain = 16 + Math.min(12, hitSpeed * 1.15);
+      // One unified Spirit meter: gains briskly on intense clashes!
+      const spiritGain = 20 + Math.min(14, hitSpeed * 1.35);
       b1.spirit = Math.min(100, b1.spirit + spiritGain * b1.stats.ultimateChargeRate);
       b2.spirit = Math.min(100, b2.spirit + spiritGain * b2.stats.ultimateChargeRate);
 
@@ -2303,7 +2307,7 @@ export function stepSimulation(
         return cfg.awakening.damageBoostMult;
       };
 
-      const impactEnergy = (hitSpeed * 0.95 + Math.abs(b1.rpm - b2.rpm) * 0.0022) * (isDashClash ? 1.25 : 1.0);
+      const impactEnergy = (hitSpeed * 1.15 + Math.abs(b1.rpm - b2.rpm) * 0.0028) * (isDashClash ? 1.42 : 1.0);
       const dmgToB1 =
         impactEnergy *
         (b2.stats.attackForce / Math.max(40, b1.stats.defenseGuard)) *
@@ -2323,8 +2327,8 @@ export function stepSimulation(
 
       let isBurst = false;
       if (!options?.unlimitedPractice && !options?.pauseRpmDrain) {
-        let burstLoss1 = dmgToB1 * 0.14;
-        let burstLoss2 = dmgToB2 * 0.14;
+        let burstLoss1 = dmgToB1 * 0.19;
+        let burstLoss2 = dmgToB2 * 0.19;
         if (reflectTo2Ratio > 0) burstLoss2 += burstLoss1 * reflectTo2Ratio;
         if (reflectTo1Ratio > 0) burstLoss1 += burstLoss2 * reflectTo1Ratio;
         if (p1Cfg.passive.shieldCounterReflect && (b1.shieldBuffTimer > 0 || p1Awk)) burstLoss2 += burstLoss1 * 0.30;
@@ -2366,9 +2370,9 @@ export function stepSimulation(
         if (b2.burstHp <= 0) { b2.bursted = true; b2.vy = 5.4; isBurst = true; }
       }
 
-      const impactForceNorm = Math.min(1.5, impactEnergy / 10);
-      const isHeavyHit = impactForceNorm >= BATTLE_CONFIG.heavyHit.impactForceThreshold || hitSpeed >= 5.2;
-      const isStrongClash = !isBurst && (impactForceNorm >= BATTLE_CONFIG.clashCinematic.strongImpactThreshold || hitSpeed >= 6.8);
+      const impactForceNorm = Math.min(1.6, impactEnergy / 9.2);
+      const isHeavyHit = impactForceNorm >= BATTLE_CONFIG.heavyHit.impactForceThreshold || hitSpeed >= 4.4;
+      const isStrongClash = !isBurst && (impactForceNorm >= BATTLE_CONFIG.clashCinematic.strongImpactThreshold || hitSpeed >= 5.8);
 
       // Section 2 Armour: 4 pips; heavy hits remove one; 0 pips + heavy hit = burst
       if (isHeavyHit && !isBurst && !options?.unlimitedPractice && !options?.pauseRpmDrain) {
@@ -2430,10 +2434,10 @@ export function stepSimulation(
           const kuVy = BATTLE_CONFIG.clashCinematic.knockupVy;
           b1.vy = Math.max(b1.vy, kuVy);
           b2.vy = Math.max(b2.vy, kuVy);
-          b1.vx -= cNx * 2.2;
-          b1.vz -= cNz * 2.2;
-          b2.vx += cNx * 2.2;
-          b2.vz += cNz * 2.2;
+          b1.vx -= cNx * 3.8;
+          b1.vz -= cNz * 3.8;
+          b2.vx += cNx * 3.8;
+          b2.vz += cNz * 3.8;
         }
         if (specialContactHitStop > 0) {
           sim.hitStopTimer = Math.max(sim.hitStopTimer, specialContactHitStop);
