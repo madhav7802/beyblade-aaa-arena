@@ -286,8 +286,16 @@ export interface ArenaSimulation {
     duration: number;
     cooldown: number;
     p1Presses: number;
+    aiPresses: number;
     targetPresses: number;
     aiTargetTime: number;
+    aiNextPressAt: number;
+    markerPos: number;
+    markerDir: 1 | -1;
+    sweetSpotStart: number;
+    sweetSpotEnd: number;
+    lastRating: "none" | "perfect" | "great" | "ok" | "miss";
+    lastTiming: "" | "early" | "late";
   };
   clashCount: number;
   maxImpactForce: number;
@@ -582,11 +590,19 @@ export function createInitialSimulation(
     clashDuel: {
       active: false,
       timer: 0,
-      duration: 2.2,
+      duration: 3.6,
       cooldown: 0,
       p1Presses: 0,
-      targetPresses: 5,
+      aiPresses: 0,
+      targetPresses: 3,
       aiTargetTime: 1.1,
+      aiNextPressAt: 0.72,
+      markerPos: 0.08,
+      markerDir: 1,
+      sweetSpotStart: 0.34,
+      sweetSpotEnd: 0.66,
+      lastRating: "none",
+      lastTiming: "",
     },
     clashCount: 0,
     maxImpactForce: 0,
@@ -972,10 +988,10 @@ export function stepSimulation(
     sim.clashDuel.cooldown = Math.max(0, sim.clashDuel.cooldown - dt);
   }
   if (sim.clashDuel.active) {
-    const dur = Math.max(0.5, sim.clashDuel.duration || BALANCE_CONFIG.clashDuel.durationSec);
+    const duel = sim.clashDuel;
     const resolveDuel = (winner: BladeState, loser: BladeState, outcome: "win" | "timeout") => {
-      sim.clashDuel.active = false;
-      sim.clashDuel.timer = 0;
+      duel.active = false;
+      duel.timer = 0;
       const dx = loser.x - winner.x;
       const dz = loser.z - winner.z;
       const d = Math.hypot(dx, dz) || 1;
@@ -994,34 +1010,62 @@ export function stepSimulation(
       clashDuelEvent = { outcome, owner: winner.id };
     };
 
-    if (p1Input.strike && p2Input.strike && !sim.p1.ringOut && !sim.p2.ringOut) {
-      const p1Err = Math.abs(sim.clashDuel.timer / dur - 0.5);
-      const p2Err = Math.abs((sim.clashDuel.timer - 0.01) / dur - 0.5);
-      if (p1Err <= p2Err) resolveDuel(sim.p1, sim.p2, "win");
-      else resolveDuel(sim.p2, sim.p1, "timeout");
-    } else if (p1Input.strike && !sim.p1.ringOut && !sim.p1.bursted) {
-      sim.clashDuel.p1Presses += 1;
-      const p1Err = Math.abs(sim.clashDuel.timer / dur - 0.5);
-      const aiErr = Math.abs(sim.clashDuel.aiTargetTime / dur - 0.5);
-      if (p1Err <= aiErr || p1Err <= BALANCE_CONFIG.clashDuel.sweetSpotCenterTol) {
-        resolveDuel(sim.p1, sim.p2, "win");
+    // Oscillate marker across the clash bar (Apex Spin rhythm feel)
+    duel.markerPos += duel.markerDir * 1.45 * dt;
+    if (duel.markerPos >= 1) {
+      duel.markerPos = 1;
+      duel.markerDir = -1;
+    } else if (duel.markerPos <= 0) {
+      duel.markerPos = 0;
+      duel.markerDir = 1;
+    }
+
+    if (p1Input.strike && !sim.p1.ringOut && !sim.p1.bursted) {
+      const center = (duel.sweetSpotStart + duel.sweetSpotEnd) * 0.5;
+      const halfW = Math.max(0.06, (duel.sweetSpotEnd - duel.sweetSpotStart) * 0.5);
+      const signedOffset = duel.markerPos - center;
+      const absFrac = Math.abs(signedOffset) / halfW;
+      if (absFrac <= 1.0) {
+        duel.p1Presses += 1;
+        duel.lastRating = absFrac <= 0.35 ? "perfect" : absFrac <= 0.72 ? "great" : "ok";
+        duel.lastTiming = absFrac <= 0.35 ? "" : signedOffset < 0 ? "early" : "late";
+        const nextCenter = 0.28 + Math.random() * 0.44;
+        duel.sweetSpotStart = Math.max(0.08, nextCenter - 0.16);
+        duel.sweetSpotEnd = Math.min(0.92, nextCenter + 0.16);
       } else {
-        resolveDuel(sim.p2, sim.p1, "timeout");
+        duel.lastRating = "miss";
+        duel.lastTiming = signedOffset < 0 ? "early" : "late";
+      }
+      if (duel.p1Presses >= duel.targetPresses) {
+        resolveDuel(sim.p1, sim.p2, "win");
       }
     } else if (p2Input.strike && !sim.p2.ringOut && !sim.p2.bursted) {
-      const p2Err = Math.abs(sim.clashDuel.timer / dur - 0.5);
-      const aiErr = Math.abs(sim.clashDuel.aiTargetTime / dur - 0.5);
-      if (p2Err <= aiErr || p2Err <= BALANCE_CONFIG.clashDuel.sweetSpotCenterTol) {
-        resolveDuel(sim.p2, sim.p1, "timeout");
-      } else {
-        resolveDuel(sim.p1, sim.p2, "win");
+      const center = (duel.sweetSpotStart + duel.sweetSpotEnd) * 0.5;
+      const halfW = Math.max(0.06, (duel.sweetSpotEnd - duel.sweetSpotStart) * 0.5);
+      if (Math.abs(duel.markerPos - center) <= halfW) {
+        duel.aiPresses += 1;
+        if (duel.aiPresses >= duel.targetPresses) {
+          resolveDuel(sim.p2, sim.p1, "timeout");
+        }
       }
     }
 
-    if (sim.clashDuel.active) {
-      sim.clashDuel.timer = Math.max(0, sim.clashDuel.timer - dt);
-      if (sim.clashDuel.timer <= 0) {
-        resolveDuel(sim.p2, sim.p1, "timeout");
+    if (duel.active) {
+      const elapsedDuel = duel.duration - duel.timer;
+      if (elapsedDuel >= duel.aiNextPressAt) {
+        if (Math.random() < 0.72) duel.aiPresses += 1;
+        duel.aiNextPressAt = elapsedDuel + 0.78 + Math.random() * 0.34;
+        if (duel.aiPresses >= duel.targetPresses) {
+          resolveDuel(sim.p2, sim.p1, "timeout");
+        }
+      }
+    }
+
+    if (duel.active) {
+      duel.timer = Math.max(0, duel.timer - dt);
+      if (duel.timer <= 0) {
+        if (duel.p1Presses >= duel.aiPresses) resolveDuel(sim.p1, sim.p2, "win");
+        else resolveDuel(sim.p2, sim.p1, "timeout");
       }
     }
   }
@@ -2480,16 +2524,24 @@ export function stepSimulation(
         );
       }
 
-      // CLASH DUEL: 8s cooldown
+      // CLASH DUEL: Apex Spin oscillating multi-press rhythm duel (8s cooldown)
       if (isHeavyHit && !isBurst && !sim.clashDuel.active && sim.clashDuel.cooldown <= 0 && !options?.unlimitedPractice) {
+        const duelDur = Math.max(3.4, BALANCE_CONFIG.clashDuel.durationSec);
         sim.clashDuel.active = true;
-        sim.clashDuel.duration = BALANCE_CONFIG.clashDuel.durationSec;
-        sim.clashDuel.timer = BALANCE_CONFIG.clashDuel.durationSec;
+        sim.clashDuel.duration = duelDur;
+        sim.clashDuel.timer = duelDur;
         sim.clashDuel.cooldown = BALANCE_CONFIG.clashDuel.cooldownSec;
         sim.clashDuel.p1Presses = 0;
-        sim.clashDuel.targetPresses = 1;
-        sim.clashDuel.aiTargetTime =
-          BALANCE_CONFIG.clashDuel.durationSec * 0.5 + (Math.random() > 0.5 ? 1 : -1) * 0.34;
+        sim.clashDuel.aiPresses = 0;
+        sim.clashDuel.targetPresses = 3;
+        sim.clashDuel.markerPos = 0.06;
+        sim.clashDuel.markerDir = 1;
+        sim.clashDuel.sweetSpotStart = 0.34;
+        sim.clashDuel.sweetSpotEnd = 0.66;
+        sim.clashDuel.lastRating = "none";
+        sim.clashDuel.lastTiming = "";
+        sim.clashDuel.aiNextPressAt = 0.72 + Math.random() * 0.25;
+        sim.clashDuel.aiTargetTime = duelDur * 0.5 + (Math.random() > 0.5 ? 1 : -1) * 0.34;
       }
 
       // Classic 0.8s Counter Ring window opens on heavy incoming hits (with 3.0s cooldown)

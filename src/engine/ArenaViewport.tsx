@@ -148,6 +148,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
   const slowMoOverlayRef = useRef<HTMLDivElement | null>(null);
   const clashLockBoxRef = useRef<HTMLDivElement | null>(null);
   const clashLockMarkerRef = useRef<HTMLDivElement | null>(null);
+  const clashLockZoneRef = useRef<HTMLDivElement | null>(null);
+  const clashLockMetaRef = useRef<HTMLDivElement | null>(null);
   const bannerBoxRef = useRef<HTMLDivElement | null>(null);
   const bannerTextRef = useRef<HTMLSpanElement | null>(null);
 
@@ -5815,9 +5817,28 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         }
         if (clashLockBoxRef.current) {
           clashLockBoxRef.current.style.opacity = sim.clashDuel.active ? "1" : "0";
-          if (sim.clashDuel.active && clashLockMarkerRef.current) {
-            const pct = Math.max(0, Math.min(100, (sim.clashDuel.timer / Math.max(0.1, sim.clashDuel.duration)) * 100));
-            clashLockMarkerRef.current.style.left = `${pct.toFixed(1)}%`;
+          if (sim.clashDuel.active) {
+            if (clashLockMarkerRef.current) {
+              clashLockMarkerRef.current.style.left = `${(sim.clashDuel.markerPos * 100).toFixed(1)}%`;
+            }
+            if (clashLockZoneRef.current) {
+              clashLockZoneRef.current.style.left = `${(sim.clashDuel.sweetSpotStart * 100).toFixed(1)}%`;
+              clashLockZoneRef.current.style.width = `${((sim.clashDuel.sweetSpotEnd - sim.clashDuel.sweetSpotStart) * 100).toFixed(1)}%`;
+            }
+            if (clashLockMetaRef.current) {
+              const r = sim.clashDuel.lastRating;
+              const tag =
+                r === "none"
+                  ? "HIT GREEN ZONE"
+                  : r === "miss"
+                  ? `MISS (${sim.clashDuel.lastTiming.toUpperCase()})`
+                  : sim.clashDuel.lastTiming
+                  ? `${r.toUpperCase()} (${sim.clashDuel.lastTiming.toUpperCase()})`
+                  : r.toUpperCase();
+              clashLockMetaRef.current.textContent = `YOU ${sim.clashDuel.p1Presses}/${sim.clashDuel.targetPresses} · AI ${sim.clashDuel.aiPresses}/${sim.clashDuel.targetPresses} · ${tag}`;
+              clashLockMetaRef.current.style.color =
+                r === "perfect" ? "#fde047" : r === "great" ? "#34d399" : r === "miss" ? "#fb7185" : "#cbd5e1";
+            }
           }
         }
         if (p1BuffBadgeRef.current) {
@@ -6529,15 +6550,25 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       >
         <div className="w-60 px-3 py-1.5 rounded-lg bg-slate-950/95 border border-amber-400/75 shadow-[0_0_24px_rgba(250,204,21,0.45)]">
           <div className="text-[9px] font-display font-black tracking-widest text-amber-300 uppercase text-center mb-1">
-            CLASH LOCK · PRESS [SPACE] / STRIKE AT CENTER
+            CLASH DUEL · PRESS [SPACE] / STRIKE
           </div>
           <div className="relative h-2.5 rounded-full bg-slate-800 border border-slate-600 overflow-hidden">
-            <div className="absolute inset-y-0 left-[40%] w-[20%] bg-emerald-400/65 border-x border-emerald-200/80" />
+            <div
+              ref={clashLockZoneRef}
+              className="absolute inset-y-0 bg-emerald-400/65 border-x border-emerald-200/80"
+              style={{ left: "34%", width: "32%" }}
+            />
             <div
               ref={clashLockMarkerRef}
               className="absolute top-0 bottom-0 w-1.5 -translate-x-1/2 rounded-full bg-amber-300 shadow-[0_0_8px_#fde047]"
               style={{ left: "50%" }}
             />
+          </div>
+          <div
+            ref={clashLockMetaRef}
+            className="text-[8px] font-mono-tech font-bold tracking-wider uppercase text-center mt-1 text-slate-300"
+          >
+            YOU 0/3 · AI 0/3 · HIT GREEN ZONE
           </div>
         </div>
       </div>
