@@ -1300,6 +1300,11 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const crackGeo = new THREE.PlaneGeometry(3.2, 3.2);
     crackGeo.rotateX(-Math.PI / 2);
     const energyCrackTex = getEnergyCrackTexture();
+    const apexPillarGeo = new THREE.CylinderGeometry(0.85, 1.45, 9.5, 24, 1, true);
+    const apexSlashGeo = new THREE.TorusGeometry(2.2, 0.22, 6, 28, Math.PI * 0.78);
+    apexSlashGeo.rotateX(Math.PI / 2);
+    const diveConeGeo = new THREE.ConeGeometry(0.92, 2.8, 16, 1, true);
+    diveConeGeo.rotateX(Math.PI);
     const ringGeo = new THREE.RingGeometry(0.18, 0.56, 32);
     ringGeo.rotateX(-Math.PI / 2);
     const slashGeo = new THREE.PlaneGeometry(1.8, 0.28);
@@ -1409,6 +1414,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
     const debrisPool: PoolSlot[] = [];
     const scorchPool: PoolSlot[] = [];
     const crackPool: PoolSlot[] = [];
+    const surgePillarPool: PoolSlot[] = [];
+    const apexSlashPool: PoolSlot[] = [];
+    const diveCones: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }> = [];
     const wavePool: PoolSlot[] = [];
     const slashPool: PoolSlot[] = [];
     const domePool: PoolSlot[] = [];
@@ -1525,6 +1533,22 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       });
     }
     for (let i = 0; i < 14; i++) wavePool.push(makeSlot(ringGeo, true, true));
+    for (let i = 0; i < 4; i++) surgePillarPool.push(makeSlot(apexPillarGeo, true, true));
+    for (let i = 0; i < 6; i++) apexSlashPool.push(makeSlot(apexSlashGeo, true, true));
+    for (let i = 0; i < 2; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xfb7185,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(diveConeGeo, mat);
+      mesh.visible = false;
+      vfxGroup.add(mesh);
+      diveCones.push({ mesh, mat });
+    }
     for (let i = 0; i < 8; i++) slashPool.push(makeSlot(slashGeo, true, true));
     for (let i = 0; i < 6; i++) domePool.push(makeSlot(domeGeo, true, true));
     for (let i = 0; i < 16; i++) boltPool.push(makeSlot(boltGeo, true));
@@ -1597,6 +1621,8 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       ...debrisPool,
       ...scorchPool,
       ...crackPool,
+      ...surgePillarPool,
+      ...apexSlashPool,
       ...wavePool,
       ...slashPool,
       ...domePool,
@@ -2379,6 +2405,70 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       ck.maxLife = 2.4;
       ck.growRate = 0.12;
       ck.baseOpacity = 0.72;
+    };
+
+    const spawnSurgePillar = (x: number, z: number, colorHex: number, maxLife = 0.55) => {
+      const p = allocSlot(surgePillarPool);
+      p.active = true;
+      p.mesh.visible = true;
+      const dishY = getDishHeight(x, z, stadium);
+      p.mesh.position.set(x, dishY + 4.75, z);
+      p.mesh.scale.set(0.65, 0.15, 0.65);
+      (p.mesh.material as THREE.MeshBasicMaterial).color.setHex(colorHex);
+      p.vx = 0;
+      p.vy = 0;
+      p.vz = 0;
+      p.life = 0;
+      p.maxLife = maxLife;
+      p.growRate = 0;
+      p.baseOpacity = 0.85;
+    };
+
+    const spawnApexSlashArc = (x: number, y: number, z: number, nx: number, nz: number, colorHex: number, rollOffset = 0) => {
+      const arc = allocSlot(apexSlashPool);
+      arc.active = true;
+      arc.mesh.visible = true;
+      arc.mesh.position.set(x, y + 0.55, z);
+      arc.mesh.rotation.set(rollOffset, Math.atan2(nx, nz) - Math.PI * 0.39, 0);
+      arc.mesh.scale.setScalar(0.7);
+      (arc.mesh.material as THREE.MeshBasicMaterial).color.setHex(colorHex);
+      arc.vx = 0;
+      arc.vy = 0;
+      arc.vz = 0;
+      arc.life = 0;
+      arc.maxLife = 0.32;
+      arc.growRate = 0;
+      arc.baseOpacity = 0.95;
+    };
+
+    const spawnDualShockwave = (x: number, y: number, z: number, colorHex: number, growRate = 11) => {
+      const outer = allocSlot(wavePool);
+      outer.active = true;
+      outer.mesh.visible = true;
+      outer.mesh.position.set(x, y + 0.10, z);
+      outer.mesh.scale.setScalar(0.8);
+      (outer.mesh.material as THREE.MeshBasicMaterial).color.setHex(colorHex);
+      outer.vx = 0;
+      outer.vy = 0;
+      outer.vz = 0;
+      outer.life = 0;
+      outer.maxLife = 0.42;
+      outer.growRate = growRate;
+      outer.baseOpacity = 0.82;
+
+      const core = allocSlot(wavePool);
+      core.active = true;
+      core.mesh.visible = true;
+      core.mesh.position.set(x, y + 0.13, z);
+      core.mesh.scale.setScalar(0.5);
+      (core.mesh.material as THREE.MeshBasicMaterial).color.setHex(0xffffff);
+      core.vx = 0;
+      core.vy = 0;
+      core.vz = 0;
+      core.life = 0;
+      core.maxLife = 0.24;
+      core.growRate = growRate * 1.15;
+      core.baseOpacity = 0.92;
     };
 
     const spawnMeteorExplosion = (x: number, y: number, z: number, colorHexStr: string) => {
@@ -3598,6 +3688,12 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                   ? 0xfacc15
                   : 0x38bdf8;
                 spawnEnergyCrack(c.x, c.z, atkHex, c.isBurst ? 1.55 : c.isStrongClash ? 1.25 : 1.05);
+                spawnDualShockwave(c.x, c.y, c.z, atkHex, c.isBurst ? 15 : 10.5);
+                spawnApexSlashArc(c.x, c.y, c.z, c.impactDirX, c.impactDirZ, atkHex, 0);
+                spawnApexSlashArc(c.x, c.y, c.z, c.impactDirX, c.impactDirZ, 0xfde047, 0.35);
+                if (c.isBurst) {
+                  spawnSurgePillar(c.x, c.z, atkHex, 0.65);
+                }
                 critTagState.text = c.isCounterBurst
                   ? "COUNTER BURST!"
                   : c.isBurst
@@ -3702,6 +3798,10 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
                 } else if (ev.event === "active") {
                   sharedVfx.emitDash(ev.x, ev.y, ev.z, ev.dirX, ev.dirZ, cHex);
                   emitBladeSignatureVfx(mvActor);
+                  spawnSurgePillar(ev.x, ev.z, cHex, ev.move.type === "ult" ? 0.62 : 0.48);
+                  spawnApexSlashArc(ev.x, ev.y, ev.z, ev.dirX, ev.dirZ, cHex, 0);
+                  spawnApexSlashArc(ev.x, ev.y, ev.z, ev.dirX, ev.dirZ, 0xfde047, 0.35);
+                  spawnDualShockwave(ev.x, ev.y, ev.z, cHex, ev.move.type === "ult" ? 13 : 9);
                   soundEngine.playDash();
                   triggerSpeedLines(320);
                   if (ev.move.fx.trail === "twin_red_slash") {
@@ -4118,6 +4218,7 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               const dLen = Math.hypot(dActor.vx, dActor.vz) || 1;
               sharedVfx.emitDash(dActor.x, dActor.y, dActor.z, dActor.vx / dLen, dActor.vz / dLen, dTheme.emissiveHex);
               sharedVfx.emitShockwave(dActor.x, dActor.y, dActor.z, dTheme.emissiveHex, 6.8, 0.26, 0.68);
+              spawnApexSlashArc(dActor.x, dActor.y, dActor.z, dActor.vx / dLen, dActor.vz / dLen, dTheme.emissiveHex, 0.12);
               emitBladeSignatureVfx(dActor);
               triggerMoveTag(
                 stepOut.dashTriggered,
@@ -4140,6 +4241,9 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
             stepOut.meteorImpacts.forEach((mi) => {
               const mHex = parseInt(mi.colorHex.replace("#", ""), 16) || 0xf97316;
               sharedVfx.emitMeteorImpact(mi.x, mi.y, mi.z, mHex);
+              spawnSurgePillar(mi.x, mi.z, mHex, 0.62);
+              spawnDualShockwave(mi.x, mi.y, mi.z, mHex, 14);
+              spawnEnergyCrack(mi.x, mi.z, mHex, 1.45);
               soundEngine.playClash(1.25);
               spawnMeteorExplosion(mi.x, mi.y, mi.z, mi.colorHex);
             });
@@ -4850,6 +4954,56 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
         const t = ck.life / ck.maxLife;
         ck.mesh.scale.setScalar(ck.mesh.scale.x + ck.growRate * rawDt);
         (ck.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, ck.baseOpacity * (1 - t));
+      }
+      // Apex Spin vertical energy surge pillars
+      for (let i = 0; i < surgePillarPool.length; i++) {
+        const p = surgePillarPool[i];
+        if (!p.active) continue;
+        p.life += rawDt;
+        if (p.life >= p.maxLife) {
+          p.active = false;
+          p.mesh.visible = false;
+          continue;
+        }
+        const t = p.life / p.maxLife;
+        const wScale = 0.65 + t * 1.15;
+        const hScale = Math.min(1, 0.25 + t * 2.2);
+        p.mesh.scale.set(wScale, hScale, wScale);
+        p.mesh.rotation.y += rawDt * 10;
+        (p.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.82;
+      }
+      // Apex Spin crescent claw slash waves
+      for (let i = 0; i < apexSlashPool.length; i++) {
+        const arc = apexSlashPool[i];
+        if (!arc.active) continue;
+        arc.life += rawDt;
+        if (arc.life >= arc.maxLife) {
+          arc.active = false;
+          arc.mesh.visible = false;
+          continue;
+        }
+        const t = arc.life / arc.maxLife;
+        arc.mesh.scale.setScalar(0.7 + t * 1.55);
+        (arc.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.95;
+      }
+      // Apex Spin bullet dive comet cones enveloping airborne diving tops
+      const diveActors = [
+        { top: sim.p1, tintHex: p1BaseTrailColor.getHex() },
+        { top: sim.p2, tintHex: p2BaseTrailColor.getHex() },
+      ];
+      for (let i = 0; i < diveCones.length; i++) {
+        const cone = diveCones[i];
+        const { top, tintHex } = diveActors[i];
+        const isDiving = (top.meteorDiveActive || top.aerialTargetTimer > 0) && !top.bursted && !top.ringOut;
+        if (isDiving) {
+          cone.mesh.visible = true;
+          cone.mesh.position.set(top.x, top.y + 0.85, top.z);
+          cone.mesh.rotation.y += rawDt * 16;
+          cone.mat.color.setHex(tintHex);
+          cone.mat.opacity = 0.85;
+        } else {
+          cone.mesh.visible = false;
+        }
       }
       // Sync cannon-es 3D rigid-body shatter fragments & burst parts
       const physDebris = sim.physicsWorld.debris;
@@ -5851,6 +6005,10 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
       debrisGeo.dispose();
       scorchGeo.dispose();
       crackGeo.dispose();
+      apexPillarGeo.dispose();
+      apexSlashGeo.dispose();
+      diveConeGeo.dispose();
+      diveCones.forEach((c) => c.mat.dispose());
       ringGeo.dispose();
       slashGeo.dispose();
       domeGeo.dispose();
