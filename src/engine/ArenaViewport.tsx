@@ -4072,6 +4072,44 @@ export const ArenaViewport: React.FC<ArenaViewportProps> = ({
               });
             }
 
+            if (stepOut.railEvents.length > 0) {
+              stepOut.railEvents.forEach((re) => {
+                soundEngine.playRailGrind();
+                if (re.kind === "perfect_exit") {
+                  if (re.owner === "p1") {
+                    showSlowMoBadge("⚡ PERFECT EXIT!", 650);
+                  }
+                  const wv = allocSlot(wavePool);
+                  wv.active = true;
+                  wv.mesh.visible = true;
+                  wv.mesh.position.set(re.x, re.y + 0.1, re.z);
+                  wv.mesh.scale.setScalar(0.8);
+                  (wv.mesh.material as THREE.MeshBasicMaterial).color.setHex(0xfde047);
+                  wv.vx = 0;
+                  wv.vy = 0.2;
+                  wv.vz = 0;
+                  wv.life = 0;
+                  wv.maxLife = 0.34;
+                  wv.growRate = 9.5;
+                  wv.baseOpacity = 0.8;
+                } else {
+                  const wv = allocSlot(wavePool);
+                  wv.active = true;
+                  wv.mesh.visible = true;
+                  wv.mesh.position.set(re.x, re.y + 0.08, re.z);
+                  wv.mesh.scale.setScalar(0.55);
+                  (wv.mesh.material as THREE.MeshBasicMaterial).color.setHex(0x14b8a6);
+                  wv.vx = 0;
+                  wv.vy = 0;
+                  wv.vz = 0;
+                  wv.life = 0;
+                  wv.maxLife = 0.24;
+                  wv.growRate = 6.5;
+                  wv.baseOpacity = 0.55;
+                }
+              });
+            }
+
             if (stepOut.dashTriggered) {
               const dActor = stepOut.dashTriggered === "p1" ? sim.p1 : sim.p2;
               const dLayer = getLayerById(dActor.build.layerId);

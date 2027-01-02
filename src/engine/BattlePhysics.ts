@@ -94,6 +94,14 @@ export interface BlockHitEvent {
   dmg: number;
 }
 
+export interface RailEvent {
+  owner: "p1" | "p2";
+  kind: "attach" | "perfect_exit";
+  x: number;
+  y: number;
+  z: number;
+}
+
 export interface TargetLockEvent {
   owner: "p1" | "p2";
   kind: "window_open" | "perfect_hit" | "early_hit" | "counter_hit" | "missed";
@@ -623,6 +631,7 @@ export function computeAiInput(
   const p1DoingDash = target.activeAction === "dash" && (target.state === "windup" || target.state === "active");
   const p1DoingGuard = target.activeAction === "guard" && (target.state === "windup" || target.state === "active");
   const p1DoingFeint = target.activeAction === "feint" && (target.state === "windup" || target.state === "active");
+  const targetWindingUpMove = target.dataMove.phase === "windup" && dist < Math.max(8.5, dishR * 0.38);
 
   let moveX = 0;
   let moveZ = 0;
@@ -662,7 +671,11 @@ export function computeAiInput(
   ) {
     comboMove = "signature_art";
   } else if (ai.state === "idle") {
-    if (p1DoingDash && dist < 4.2 && ai.dodgeCooldownTimer <= 0 && diff >= 0.75) {
+    if (targetWindingUpMove && ai.dodgeCooldownTimer <= 0 && diff >= 0.65) {
+      dodgeDir = { x: -aimZ, z: aimX };
+    } else if (targetWindingUpMove && diff >= 0.45) {
+      action = "guard";
+    } else if (p1DoingDash && dist < 4.2 && ai.dodgeCooldownTimer <= 0 && diff >= 0.75) {
       dodgeDir = { x: -aimZ, z: aimX };
     } else if (p1DoingDash && dist < 4.2 && diff >= 0.55) {
       action = "guard";
@@ -886,6 +899,7 @@ export function stepSimulation(
   meteorImpacts: MeteorImpactEvent[];
   targetLockEvent: TargetLockEvent | null;
   blockHits: BlockHitEvent[];
+  railEvents: RailEvent[];
   moveTimelineEvents: DataMoveTimelineEvent[];
   ultCutsceneEvent: { owner: "p1" | "p2"; move: DataMoveSpec; stage: "start" | "end" } | null;
   clashDuelEvent: { outcome: "win" | "timeout"; owner: "p1" | "p2" } | null;
@@ -897,6 +911,7 @@ export function stepSimulation(
   const turnEvents: TurnStreakEvent[] = [];
   const meteorImpacts: MeteorImpactEvent[] = [];
   const blockHits: BlockHitEvent[] = [];
+  const railEvents: RailEvent[] = [];
   const moveTimelineEvents: DataMoveTimelineEvent[] = [];
   let specialTriggered: "p1" | "p2" | null = null;
   const specialsTriggered: ("p1" | "p2")[] = [];
@@ -921,6 +936,7 @@ export function stepSimulation(
     meteorImpacts,
     targetLockEvent,
     blockHits,
+    railEvents,
     moveTimelineEvents,
     ultCutsceneEvent,
     clashDuelEvent,
@@ -1813,7 +1829,7 @@ export function stepSimulation(
           const ccwTx = b.z / curR;
           const ccwTz = -b.x / curR;
           const align = (b.vx * ccwTx + b.vz * ccwTz) / curSpd;
-          if (Math.abs(align) >= 0.55) {
+          if (Math.abs(align) >= 0.34) {
             let deg = (Math.atan2(-b.z, b.x) * 180) / Math.PI;
             if (deg < 0) deg += 360;
             const attachBand = SPEC_RAIL_ATTACH_DIST;
@@ -1830,6 +1846,7 @@ export function stepSimulation(
                 b.attachedRailDeg = matchedDeg;
                 b.railSpeedStored = Math.min(24.0, curSpd * 1.3);
                 b.railDashTimer = Math.max(b.railDashTimer, 0.2);
+                railEvents.push({ owner: b.id, kind: "attach", x: b.x, y: b.y, z: b.z });
                 break;
               }
             }
@@ -1872,6 +1889,7 @@ export function stepSimulation(
           if (reachedEnd) {
             b.attachedRailIdx = null;
             b.railReleaseCooldown = 0.28;
+            railEvents.push({ owner: b.id, kind: "perfect_exit", x: rx, y: b.y, z: rz });
           }
         }
       }
@@ -2629,6 +2647,7 @@ export function stepSimulation(
     meteorImpacts,
     targetLockEvent,
     blockHits,
+    railEvents,
     moveTimelineEvents,
     ultCutsceneEvent,
     clashDuelEvent,
